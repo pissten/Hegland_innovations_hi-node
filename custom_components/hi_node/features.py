@@ -10,6 +10,8 @@ FEATURE_KEYS = (
     "grunnvarme_quota",
     "grunnvarme_schedule",
     "harvia_12h",
+    "door_pulse",
+    "door_webhook_only",
     "override_timers",
     "runtime_alarm",
     "runtime_notify",
@@ -21,6 +23,8 @@ DEFAULT_FEATURES = {
     "grunnvarme_quota": True,
     "grunnvarme_schedule": False,
     "harvia_12h": False,
+    "door_pulse": False,
+    "door_webhook_only": False,
     "override_timers": True,
     "runtime_alarm": False,
     "runtime_notify": False,
@@ -31,6 +35,7 @@ DEFAULT_BINDINGS = {
     "temperature_entity": None,
     "heater_power_entity": None,
     "remaining_time_entity": None,
+    "door_pulse_input_entity": None,
     "notify_entity": None,
 }
 
@@ -52,7 +57,25 @@ DEFAULT_TEMPS = {
 DEFAULT_RUNTIME = {
     "override_minutes": 60,
     "alarm_delay_seconds": 45,
+    "door_pulse_seconds": 5,
 }
+
+
+def parse_notify_targets(raw) -> list[str]:
+    """Trekk ut gyldige notify.*-mål fra streng, kommaseparert tekst eller liste."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(part).strip() for part in raw]
+    else:
+        return []
+    targets: list[str] = []
+    for item in items:
+        if item.startswith("notify.") and len(item) > len("notify.") and item not in targets:
+            targets.append(item)
+    return targets
 
 
 def normalize_entry_data(data: dict) -> dict:
@@ -74,9 +97,13 @@ def normalize_entry_data(data: dict) -> dict:
         bindings["temperature_entity"] = legacy_temperature
 
     legacy_notify = bindings.pop("notify_service", None) or data.get("notify_service")
-    if not bindings.get("notify_entity") and isinstance(legacy_notify, str):
-        if legacy_notify.startswith("notify."):
-            bindings["notify_entity"] = legacy_notify
+    if not bindings.get("notify_entity") and legacy_notify:
+        legacy_targets = parse_notify_targets(legacy_notify)
+        if legacy_targets:
+            bindings["notify_entity"] = ", ".join(legacy_targets)
+    elif isinstance(bindings.get("notify_entity"), (list, tuple, set)):
+        parsed = parse_notify_targets(bindings["notify_entity"])
+        bindings["notify_entity"] = ", ".join(parsed) if parsed else None
 
     if "climate" not in existing_features and bindings.get("climate_entity"):
         features["climate"] = True

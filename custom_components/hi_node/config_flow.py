@@ -36,13 +36,14 @@ from .features import (
     DEFAULT_SCHEDULE,
     DEFAULT_TEMPS,
     normalize_entry_data,
+    parse_notify_targets,
 )
 from .profiles import device_name_for, entity_id_for, load_manifest, profile_by_id, slugify
 
 _SWITCH = EntitySelector(EntitySelectorConfig(domain="switch"))
+_BINARY_SENSOR = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
 _TEMPERATURE = EntitySelector(EntitySelectorConfig(domain="sensor"))
 _CLIMATE = EntitySelector(EntitySelectorConfig(domain="climate"))
-_NOTIFY = EntitySelector(EntitySelectorConfig(domain="notify"))
 _NUMBER = NumberSelector(
     NumberSelectorConfig(min=0, max=150, step=1, mode=NumberSelectorMode.BOX)
 )
@@ -52,8 +53,14 @@ _CORE_FEATURE_KEYS = (
     "grunnvarme_quota",
     "grunnvarme_schedule",
     "harvia_12h",
+    "door_pulse",
 )
-_DRIFT_FEATURE_KEYS = ("override_timers", "runtime_alarm", "runtime_notify")
+_DRIFT_FEATURE_KEYS = (
+    "override_timers",
+    "door_webhook_only",
+    "runtime_alarm",
+    "runtime_notify",
+)
 _WEEKDAYS = SelectSelector(
     SelectSelectorConfig(
         options=[
@@ -91,45 +98,89 @@ def _features_schema(current: dict | None = None) -> vol.Schema:
     )
 
 
+def _notify_selector(hass, extra_targets: list[str] | None = None):
+    candidates: set[str] = set()
+    if hass is not None:
+        try:
+            for service in hass.services.async_services().get("notify", {}):
+                if service and service != "send_message":
+                    candidates.add(f"notify.{service}")
+        except Exception:
+            pass
+        try:
+            for entity_id in hass.states.async_entity_ids("notify"):
+                candidates.add(entity_id)
+        except Exception:
+            pass
+    for item in extra_targets or ():
+        if isinstance(item, str) and item.startswith("notify."):
+            candidates.add(item)
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=sorted(candidates),
+            multiple=True,
+            custom_value=True,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 def _drift_schema(
     current_features: dict | None = None,
     current_runtime: dict | None = None,
 ) -> vol.Schema:
     features = {**DEFAULT_FEATURES, **(current_features or {})}
     runtime = {**DEFAULT_RUNTIME, **(current_runtime or {})}
-    return vol.Schema(
-        {
-            **{
-                vol.Required(key, default=bool(features[key])): bool
-                for key in _DRIFT_FEATURE_KEYS
-            },
+    fields = {
+        **{
+            vol.Required(key, default=bool(features[key])): bool
+            for key in _DRIFT_FEATURE_KEYS
+        },
+        vol.Required(
+            "override_minutes",
+            default=runtime["override_minutes"],
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=1,
+                max=1440,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+        vol.Required(
+            "alarm_delay_seconds",
+            default=runtime["alarm_delay_seconds"],
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=0,
+                max=600,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+    }
+    if features.get("door_pulse"):
+        fields[
             vol.Required(
-                "override_minutes",
-                default=runtime["override_minutes"],
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=1,
-                    max=1440,
-                    step=1,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
-            vol.Required(
-                "alarm_delay_seconds",
-                default=runtime["alarm_delay_seconds"],
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=0,
-                    max=600,
-                    step=1,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
-        }
-    )
+                "door_pulse_seconds",
+                default=runtime["door_pulse_seconds"],
+            )
+        ] = NumberSelector(
+            NumberSelectorConfig(
+                min=1,
+                max=60,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        )
+    return vol.Schema(fields)
 
 
-def _bindings_schema(features: dict) -> vol.Schema:
+def _bindings_schema(
+    features: dict,
+    hass=None,
+    current_notify: list[str] | None = None,
+) -> vol.Schema:
     """Alle entitet-felter er Optional (kan tømmes). Påkrav sjekkes i validate_bindings."""
     fields = {}
     if features.get("climate"):
@@ -139,8 +190,10 @@ def _bindings_schema(features: dict) -> vol.Schema:
     if features.get("harvia_12h"):
         fields[vol.Optional("heater_power_entity")] = _SWITCH
         fields[vol.Optional("remaining_time_entity")] = _TEMPERATURE
+    if features.get("door_pulse"):
+        fields[vol.Optional("door_pulse_input_entity")] = _BINARY_SENSOR
     if features.get("runtime_notify"):
-        fields[vol.Optional("notify_entity")] = _NOTIFY
+        fields[vol.Optional("notify_entity")] = _notify_selector(hass, current_notify)
     return vol.Schema(fields)
 
 
@@ -261,8 +314,9 @@ class _FeatureStepsMixin:
             for key in _DRIFT_FEATURE_KEYS:
                 features[key] = bool(user_input[key])
             self._draft["features"] = features
+            previous_runtime = {**DEFAULT_RUNTIME, **(self._draft.get("runtime") or {})}
             self._draft["runtime"] = {
-                key: user_input[key]
+                key: user_input.get(key, previous_runtime[key])
                 for key in DEFAULT_RUNTIME
             }
             return await self.async_step_bindings()
@@ -277,11 +331,16 @@ class _FeatureStepsMixin:
     async def async_step_bindings(self, user_input=None):
         errors: dict[str, str] = {}
         features = self._draft["features"]
-        current_bindings = {
+        current_bindings: dict[str, object] = {
             key: value
             for key, value in (self._draft.get("bindings") or {}).items()
             if isinstance(value, str) and value
         }
+        current_notify = parse_notify_targets(
+            (self._draft.get("bindings") or {}).get("notify_entity")
+        )
+        if current_notify:
+            current_bindings["notify_entity"] = current_notify
         if user_input is not None:
             bindings = merge_bindings_from_input(user_input, features)
             errors = validate_bindings(features, bindings)
@@ -295,7 +354,7 @@ class _FeatureStepsMixin:
         return self.async_show_form(
             step_id="bindings",
             data_schema=self.add_suggested_values_to_schema(
-                _bindings_schema(features),
+                _bindings_schema(features, getattr(self, "hass", None), current_notify),
                 current_bindings,
             ),
             errors=errors,

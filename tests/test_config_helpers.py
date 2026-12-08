@@ -88,6 +88,43 @@ class ConfigHelperTests(unittest.TestCase):
             ),
             {},
         )
+        self.assertEqual(
+            validate_bindings(
+                features,
+                {"notify_entity": ["notify.mobile_app_a", "notify.mobile_app_b"]},
+            ),
+            {},
+        )
+        self.assertEqual(
+            validate_bindings(
+                features,
+                {"notify_entity": ["notify.mobile_app_a", "bad"]},
+            ).get("notify_entity"),
+            "notify_binding",
+        )
+
+    def test_door_pulse_input_is_optional_and_validates_domain_when_set(self):
+        features = build_features_from_user_input({"door_pulse": True})
+        self.assertEqual(validate_bindings(features, {}), {})
+        self.assertEqual(
+            validate_bindings(features, {"door_pulse_input_entity": "binary_sensor.hkl_input_01"}),
+            {},
+        )
+        self.assertEqual(
+            validate_bindings(features, {"door_pulse_input_entity": "switch.wrong"}).get(
+                "door_pulse_input_entity"
+            ),
+            "door_pulse_input_binding",
+        )
+        merged = merge_bindings_from_input(
+            {
+                "door_pulse_input_entity": "binary_sensor.hkl_input_01",
+                "notify_entity": ["notify.mobile_app_a", "notify.mobile_app_b"],
+            },
+            build_features_from_user_input({"door_pulse": True, "runtime_notify": True}),
+        )
+        self.assertEqual(merged["door_pulse_input_entity"], "binary_sensor.hkl_input_01")
+        self.assertEqual(merged["notify_entity"], "notify.mobile_app_a, notify.mobile_app_b")
 
     def test_cleared_required_binding_blocks_save(self):
         features = build_features_from_user_input({"harvia_12h": True, "climate": True})

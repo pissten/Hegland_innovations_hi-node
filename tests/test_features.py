@@ -19,6 +19,7 @@ from hi_node.features import (  # noqa: E402
     binding,
     has_feature,
     normalize_entry_data,
+    parse_notify_targets,
     schedule_active,
 )
 
@@ -117,6 +118,29 @@ class FeatureMigrationTests(unittest.TestCase):
         self.assertFalse(has_feature(data, "unknown"))
         self.assertEqual(binding(data, "heater_power_entity"), "switch.harvia_power")
         self.assertIsNone(binding(data, "remaining_time_entity"))
+
+    def test_parse_notify_targets_supports_string_csv_and_lists(self):
+        self.assertEqual(
+            parse_notify_targets("notify.mobile_app_a, notify.mobile_app_b, notify.mobile_app_a"),
+            ["notify.mobile_app_a", "notify.mobile_app_b"],
+        )
+        self.assertEqual(
+            parse_notify_targets(["notify.mobile_app_a", "invalid", "notify.mobile_app_c"]),
+            ["notify.mobile_app_a", "notify.mobile_app_c"],
+        )
+        normalized = normalize_entry_data(
+            {
+                "features": {"runtime_notify": True},
+                "bindings": {"notify_entity": ["notify.mobile_app_a", "notify.mobile_app_b"]},
+            }
+        )
+        self.assertEqual(
+            normalized["bindings"]["notify_entity"],
+            "notify.mobile_app_a, notify.mobile_app_b",
+        )
+        self.assertFalse(normalized["features"]["door_pulse"])
+        self.assertFalse(normalized["features"]["door_webhook_only"])
+        self.assertEqual(normalized["runtime"]["door_pulse_seconds"], 5)
 
 
 class ScheduleTests(unittest.TestCase):

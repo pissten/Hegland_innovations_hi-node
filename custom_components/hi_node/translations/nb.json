@@ -44,18 +44,21 @@
           "frost": "Frostvakt",
           "grunnvarme_quota": "Grunnvarme-kvote",
           "grunnvarme_schedule": "Grunnvarme-timeplan",
-          "harvia_12h": "Harvia 12-timers sikring"
+          "harvia_12h": "Harvia 12-timers sikring",
+          "door_pulse": "Dørpuls (nøkkelbryter / åpne-puls)"
         }
       },
       "drift": {
         "title": "Drift",
-        "description": "Aktiver tidsstyrt manuell overstyring, ovnsalarm og pushvarsel. Tidsverdiene kan senere justeres fra enhetssiden.",
+        "description": "Aktiver tidsstyrt manuell overstyring, Vipps-dørstyring, ovnsalarm og pushvarsel. Tidsverdiene kan senere justeres fra enhetssiden.",
         "data": {
           "override_timers": "Tidsbegrenset manuell overstyring",
+          "door_webhook_only": "Vipps / webhook styrer dør når booking svarer",
           "runtime_alarm": "Alarm ved ovnsavvik",
-          "runtime_notify": "Pushvarsel ved alarm",
+          "runtime_notify": "Pushvarsel ved alarm og Harvia-reset",
           "override_minutes": "Overstyringstid (minutter)",
-          "alarm_delay_seconds": "Alarmforsinkelse (sekunder)"
+          "alarm_delay_seconds": "Alarmforsinkelse (sekunder)",
+          "door_pulse_seconds": "Dørpuls varighet (sekunder)"
         }
       },
       "bindings": {
@@ -66,7 +69,8 @@
           "temperature_entity": "Temperatursensor",
           "heater_power_entity": "* Harvia strømbryter",
           "remaining_time_entity": "Harvia gjenstående tid (valgfri)",
-          "notify_entity": "* Varslingsenhet"
+          "door_pulse_input_entity": "Nøkkelbryter-inngang for dørpuls (valgfri)",
+          "notify_entity": "* Varslingstjenester / -enheter"
         }
       },
       "schedule": {
@@ -97,7 +101,8 @@
       "switches": "Ovn, dør og lys må velges",
       "frost_binding": "Frostvakt krever climate-entitet eller temperatursensor",
       "harvia_binding": "Velg strømbryter for Harvia, eller skru av Harvia 12-timers sikring",
-      "notify_binding": "Velg en notify-enhet, eller skru av pushvarsel",
+      "door_pulse_input_binding": "Inngang for dørpuls må være en binary_sensor, eller la feltet stå tomt",
+      "notify_binding": "Velg minst én gyldig notify-tjeneste eller -enhet, eller skru av pushvarsel",
       "required_binding": "Dette feltet er påkrevd",
       "bindings_incomplete": "Fyll ut påkrevde bindinger før du går videre. Tømte felt må velges på nytt, eller skru av funksjonen.",
       "schedule": "Velg minst én ukedag og bruk klokkeslett i formatet HH:MM"
@@ -138,18 +143,21 @@
           "frost": "Frostvakt",
           "grunnvarme_quota": "Grunnvarme-kvote",
           "grunnvarme_schedule": "Grunnvarme-timeplan",
-          "harvia_12h": "Harvia 12-timers sikring"
+          "harvia_12h": "Harvia 12-timers sikring",
+          "door_pulse": "Dørpuls (nøkkelbryter / åpne-puls)"
         }
       },
       "drift": {
         "title": "Drift",
-        "description": "Oppdater tidsstyrt overstyring, ovnsalarm og pushvarsel.",
+        "description": "Oppdater tidsstyrt overstyring, Vipps-dørstyring, ovnsalarm og pushvarsel.",
         "data": {
           "override_timers": "Tidsbegrenset manuell overstyring",
+          "door_webhook_only": "Vipps / webhook styrer dør når booking svarer",
           "runtime_alarm": "Alarm ved ovnsavvik",
-          "runtime_notify": "Pushvarsel ved alarm",
+          "runtime_notify": "Pushvarsel ved alarm og Harvia-reset",
           "override_minutes": "Overstyringstid (minutter)",
-          "alarm_delay_seconds": "Alarmforsinkelse (sekunder)"
+          "alarm_delay_seconds": "Alarmforsinkelse (sekunder)",
+          "door_pulse_seconds": "Dørpuls varighet (sekunder)"
         }
       },
       "bindings": {
@@ -160,7 +168,8 @@
           "temperature_entity": "Temperatursensor",
           "heater_power_entity": "* Harvia strømbryter",
           "remaining_time_entity": "Harvia gjenstående tid (valgfri)",
-          "notify_entity": "* Varslingsenhet"
+          "door_pulse_input_entity": "Nøkkelbryter-inngang for dørpuls (valgfri)",
+          "notify_entity": "* Varslingstjenester / -enheter"
         }
       },
       "schedule": {
@@ -208,7 +217,8 @@
       "switches": "Ovn, dør og lys må velges",
       "frost_binding": "Frostvakt krever climate-entitet eller temperatursensor",
       "harvia_binding": "Velg strømbryter for Harvia, eller skru av Harvia 12-timers sikring",
-      "notify_binding": "Velg en notify-enhet, eller skru av pushvarsel",
+      "door_pulse_input_binding": "Inngang for dørpuls må være en binary_sensor, eller la feltet stå tomt",
+      "notify_binding": "Velg minst én gyldig notify-tjeneste eller -enhet, eller skru av pushvarsel",
       "required_binding": "Dette feltet er påkrevd",
       "bindings_incomplete": "Fyll ut påkrevde bindinger før du går videre. Tømte felt må velges på nytt, eller skru av funksjonen.",
       "schedule": "Velg minst én ukedag og bruk klokkeslett i formatet HH:MM"

@@ -42,7 +42,13 @@ from .margins import (
     parse_margin_document,
 )
 from .dashboard import compile_message, dashboard_candidates
-from .features import binding, has_feature, normalize_entry_data, schedule_active
+from .features import (
+    binding,
+    has_feature,
+    normalize_entry_data,
+    parse_notify_targets,
+    schedule_active,
+)
 from .grunnvarme_calendar import (
     calendar_active,
     delete_event_record,
@@ -54,7 +60,10 @@ from .profiles import profile_by_id, render_profile
 from .runtime_logic import (
     expire_overrides,
     next_oven_mismatch,
+    notify_call_spec,
+    physical_toggle_override,
     should_notify_alarm,
+    should_run_door_pulse,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,6 +99,8 @@ def _blank_state() -> dict:
         "harvia_remaining_low_handled": False,
         "harvia_power_off_handled": False,
         "alarm_delay_seconds": 45,
+        "door_pulse_seconds": 5,
+        "door_pulse_busy": False,
         "mismatch_since": None,
         "oven_mismatch": False,
         "margins_seen_at": None,
@@ -118,6 +129,7 @@ class HiNodeRuntime:
         self._unsubs: list = []
         self._margin_lock = asyncio.Lock()
         self._harvia_lock = asyncio.Lock()
+        self._door_pulse_lock = asyncio.Lock()
         self._recent_switch_writes: dict[str, tuple[str, datetime]] = {}
         self._margin_missing_logged = False
         self._availability_missing_logged = False
@@ -175,6 +187,7 @@ class HiNodeRuntime:
             if key not in stored:
                 self.data[key] = value
         self.data["harvia_reset_busy"] = False
+        self.data["door_pulse_busy"] = False
         entry_temps = self.entry.data.get("temps")
         if has_feature(self.normalized, "climate"):
             for key in ("booking_c", "grunnvarme_c", "default_c"):
@@ -225,6 +238,15 @@ class HiNodeRuntime:
                     self.hass,
                     role_entities,
                     self._physical_state_changed,
+                )
+            )
+        door_pulse_input = binding(self.normalized, "door_pulse_input_entity")
+        if has_feature(self.normalized, "door_pulse") and door_pulse_input:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    [door_pulse_input],
+                    self._door_pulse_input_changed,
                 )
             )
         await self._tick(dt_util.now())
@@ -464,7 +486,7 @@ class HiNodeRuntime:
         await self._apply(dt_util.now())
 
     async def _physical_state_changed(self, event) -> None:
-        """Start overstyring når et menneske bruker en bundet bryter."""
+        """Start overstyring ved manuell ON; avslutt aktiv overstyring ved manuell OFF."""
         context = getattr(event, "context", None)
         if not getattr(context, "user_id", None):
             return
@@ -488,9 +510,60 @@ class HiNodeRuntime:
         role = self._role_entities().get(entity_id)
         if role is None:
             return
-        self.data["overrides"][role] = True
-        self._start_override_timer(role, now)
+        current_override = bool(self.data["overrides"].get(role))
+        next_override, start_timer = physical_toggle_override(current_override, new_state.state)
+        if next_override == current_override and not start_timer:
+            return
+        self.data["overrides"][role] = next_override
+        if start_timer:
+            self._start_override_timer(role, now)
+        else:
+            self.data["override_until"][role] = None
         await self._apply(now)
+
+    async def _door_pulse_input_changed(self, event) -> None:
+        """Trigges på stigende flanke fra fysisk nøkkelbryter for dørpuls."""
+        if not has_feature(self.normalized, "door_pulse"):
+            return
+        new_state = event.data.get("new_state")
+        old_state = event.data.get("old_state")
+        if new_state is None or new_state.state != "on":
+            return
+        if old_state is not None and old_state.state == "on":
+            return
+        await self.async_pulse_door_now()
+
+    async def async_pulse_door_now(self) -> bool:
+        """Gi kort puls på dørmagneten dersom den ikke allerede er åpen."""
+        door_entities = self._door_entity_ids()
+        if not door_entities or self._door_pulse_lock.locked():
+            return False
+        door_states = [self._switch_state(eid) for eid in door_entities]
+        door_on = True if any(s is True for s in door_states) else False if all(s is False for s in door_states) else None
+        if not should_run_door_pulse(
+            feature_enabled=has_feature(self.normalized, "door_pulse"),
+            door_currently_on=door_on,
+            busy=bool(self.data.get("door_pulse_busy")),
+        ):
+            return False
+        duration = max(1.0, float(self.data.get("door_pulse_seconds") or 5))
+        async with self._door_pulse_lock:
+            self.data["door_pulse_busy"] = True
+            self._notify()
+            try:
+                for eid in door_entities:
+                    await self._set_switch(eid, True)
+                await asyncio.sleep(duration)
+            finally:
+                self.data["door_pulse_busy"] = False
+            now = dt_util.as_local(dt_util.now())
+            decision = decide(self.role_state(now), now)
+            if not decision.door:
+                for eid in door_entities:
+                    await self._set_switch(eid, False)
+            await self.store.async_save(self.data)
+            self._notify()
+        return True
 
     def _start_override_timer(self, role: str, now) -> None:
         minutes = max(0.0, float(self.data.get("override_minutes") or 0))
@@ -610,6 +683,7 @@ class HiNodeRuntime:
             temperature_c=self._temperature(),
             oven_on_since=_stamp(self.data.get("oven_on_since")),
             reset_hold_until=_stamp(self.data.get("reset_hold_until")),
+            door_webhook_only=has_feature(self.normalized, "door_webhook_only"),
         )
 
     def _temperature(self):
@@ -708,6 +782,8 @@ class HiNodeRuntime:
         for module in self.modules():
             for role, entity_id in (module.get("roles") or {}).items():
                 if role in ROLES and entity_id:
+                    if role == "door" and self.data.get("door_pulse_busy") and not decision.door:
+                        continue
                     await self._set_switch(entity_id, bool(getattr(decision, role)))
         await self._set_climate_temperature(decision.reason)
         await self.store.async_save(self.data)
@@ -748,6 +824,15 @@ class HiNodeRuntime:
             if entity_id:
                 return entity_id
         return None
+
+    def _door_entity_ids(self) -> list[str]:
+        return list(
+            dict.fromkeys(
+                entity_id
+                for module in self.modules()
+                if (entity_id := (module.get("roles") or {}).get("door"))
+            )
+        )
 
     def _harvia_remaining_minutes(self) -> int | None:
         entity_id = binding(self.normalized, "remaining_time_entity")
@@ -795,23 +880,37 @@ class HiNodeRuntime:
         ):
             await self._send_alarm_notification()
 
-    async def _send_alarm_notification(self) -> None:
-        entity_id = binding(self.normalized, "notify_entity")
-        if not entity_id or not entity_id.startswith("notify."):
+    async def _send_alarm_notification(
+        self,
+        *,
+        title: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        targets = parse_notify_targets(binding(self.normalized, "notify_entity"))
+        if not targets:
             return
-        try:
-            await self.hass.services.async_call(
-                "notify",
-                "send_message",
-                {
-                    "entity_id": entity_id,
-                    "title": f"HI-node: {self.entry.title}",
-                    "message": "Ovnen skal være på, men ovnsutgangen svarer ikke.",
-                },
-                blocking=False,
+        notify_entities = set(self.hass.states.async_entity_ids("notify"))
+        call_title = title or f"HI-node: {self.entry.title}"
+        call_message = message or "Ovnen skal være på, men ovnsutgangen svarer ikke."
+        for target in targets:
+            spec = notify_call_spec(
+                target,
+                title=call_title,
+                message=call_message,
+                notify_entities=notify_entities,
             )
-        except Exception:
-            _LOGGER.exception("Klarte ikke å sende ovnsavvik via %s", entity_id)
+            if spec is None:
+                continue
+            domain, service, data = spec
+            try:
+                await self.hass.services.async_call(
+                    domain,
+                    service,
+                    data,
+                    blocking=False,
+                )
+            except Exception:
+                _LOGGER.exception("Klarte ikke å sende varsel via %s", target)
 
     def _refresh_harvia_latches(
         self,
@@ -851,6 +950,11 @@ class HiNodeRuntime:
             self.data["harvia_power_off_handled"] = True
             self.data["oven_on_since"] = now.isoformat()
             _LOGGER.info("Harvia 12t-reset fullført (%s)", reason)
+            if reason != "manual" and has_feature(self.normalized, "runtime_notify"):
+                await self._send_alarm_notification(
+                    title=f"HI-node: {self.entry.title}",
+                    message=f"Harvia 12t-sikring kjørte automatisk reset ({reason}).",
+                )
             return True
 
     def _count_grunnvarme(self, decision, now) -> None:

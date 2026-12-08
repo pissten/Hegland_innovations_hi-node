@@ -13,7 +13,10 @@ sys.path.insert(0, str(ROOT / "custom_components"))
 from hi_node.runtime_logic import (  # noqa: E402
     expire_overrides,
     next_oven_mismatch,
+    notify_call_spec,
+    physical_toggle_override,
     should_notify_alarm,
+    should_run_door_pulse,
 )
 
 NOW = datetime(2026, 10, 28, 20, 0, tzinfo=timezone.utc)
@@ -105,6 +108,51 @@ class NotifyDebounceTests(unittest.TestCase):
         self.assertFalse(should_notify_alarm(True, True))
         self.assertFalse(should_notify_alarm(True, False))
         self.assertFalse(should_notify_alarm(False, False))
+
+
+class PhysicalToggleOverrideTests(unittest.TestCase):
+    def test_manual_on_starts_override_and_manual_off_clears_without_bouncing(self):
+        self.assertEqual(physical_toggle_override(False, "on"), (True, True))
+        self.assertEqual(physical_toggle_override(True, "off"), (False, False))
+        self.assertEqual(physical_toggle_override(False, "off"), (False, False))
+        self.assertEqual(physical_toggle_override(True, "unavailable"), (True, False))
+
+
+class NotifyTargetTests(unittest.TestCase):
+    def test_mobile_app_service_and_notify_entity_both_resolve(self):
+        self.assertEqual(
+            notify_call_spec(
+                "notify.mobile_app_sm_g947b",
+                title="T",
+                message="M",
+                notify_entities=frozenset({"notify.sms_gateway"}),
+            ),
+            ("notify", "mobile_app_sm_g947b", {"title": "T", "message": "M"}),
+        )
+        self.assertEqual(
+            notify_call_spec(
+                "notify.sms_gateway",
+                title="T",
+                message="M",
+                notify_entities=frozenset({"notify.sms_gateway"}),
+            ),
+            (
+                "notify",
+                "send_message",
+                {"entity_id": "notify.sms_gateway", "title": "T", "message": "M"},
+            ),
+        )
+        self.assertIsNone(notify_call_spec("invalid", title="T", message="M"))
+        self.assertIsNone(notify_call_spec("notify.send_message", title="T", message="M"))
+
+
+class DoorPulseRuleTests(unittest.TestCase):
+    def test_pulse_only_runs_when_enabled_idle_and_door_not_already_on(self):
+        self.assertTrue(should_run_door_pulse(feature_enabled=True, door_currently_on=False, busy=False))
+        self.assertTrue(should_run_door_pulse(feature_enabled=True, door_currently_on=None, busy=False))
+        self.assertFalse(should_run_door_pulse(feature_enabled=True, door_currently_on=True, busy=False))
+        self.assertFalse(should_run_door_pulse(feature_enabled=False, door_currently_on=False, busy=False))
+        self.assertFalse(should_run_door_pulse(feature_enabled=True, door_currently_on=False, busy=True))
 
 
 if __name__ == "__main__":

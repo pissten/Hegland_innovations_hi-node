@@ -108,6 +108,9 @@ class _Runtime:
     def _oven_entity_id(self):
         return "switch.oven"
 
+    def _door_entity_ids(self):
+        return ["switch.door"]
+
     def _harvia_available(self):
         return bool(
             has_feature(self.normalized, "harvia_12h")
@@ -135,6 +138,8 @@ class EntityGatingTests(unittest.TestCase):
                 "grunnvarme_quota": False,
                 "grunnvarme_schedule": False,
                 "harvia_12h": False,
+                "door_pulse": False,
+                "door_webhook_only": False,
                 "override_timers": False,
                 "runtime_alarm": False,
                 "runtime_notify": False,
@@ -155,6 +160,8 @@ class EntityGatingTests(unittest.TestCase):
         self.assertNotIn("override_minutes", _suffixes(number, runtime))
         self.assertNotIn("oven_mismatch", _suffixes(binary_sensor, runtime))
         self.assertNotIn("alarm_delay_seconds", _suffixes(number, runtime))
+        self.assertNotIn("door_pulse", _suffixes(button, runtime))
+        self.assertNotIn("door_pulse_seconds", _suffixes(number, runtime))
 
     def test_quota_and_schedule_gate_grunnvarme_entities_independently(self):
         quota = _Runtime(
@@ -201,6 +208,7 @@ class EntityGatingTests(unittest.TestCase):
                 "override_timers": True,
                 "runtime_alarm": True,
                 "runtime_notify": True,
+                "door_pulse": True,
             }
         )
 
@@ -210,6 +218,8 @@ class EntityGatingTests(unittest.TestCase):
         self.assertIn("override_minutes", _suffixes(number, runtime))
         self.assertIn("oven_mismatch", _suffixes(binary_sensor, runtime))
         self.assertIn("alarm_delay_seconds", _suffixes(number, runtime))
+        self.assertIn("door_pulse", _suffixes(button, runtime))
+        self.assertIn("door_pulse_seconds", _suffixes(number, runtime))
 
 
 if __name__ == "__main__":

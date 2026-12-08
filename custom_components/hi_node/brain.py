@@ -29,6 +29,7 @@ class RoleState:
     temperature_c: float | None = None
     oven_on_since: datetime | None = None
     reset_hold_until: datetime | None = None
+    door_webhook_only: bool = False
 
 
 @dataclass
@@ -173,11 +174,17 @@ def oven_status(
 
 
 def _source_on(state: RoleState, role: str, now: datetime) -> bool:
-    """Kalenderen med før/etter gjelder alltid. Webhook kan i tillegg slå på."""
+    """Kalenderen med før/etter gjelder i fallback eller når dør ikke krever webhook.
+
+    Når ``door_webhook_only`` er aktivert og helse er oppe, avgjør kun webhook
+    dør-tilstanden (f.eks. Vipps ved ankomst), mens iCal-vindu tar over i fallback.
+    """
     pre, post = state.margins[role]
     in_window = in_margin_window(now, state.events, int(pre), int(post))
     if state.fallback:
         return in_window
+    if role == "door" and state.door_webhook_only:
+        return bool(state.commands.get("door", False))
     return bool(state.commands.get(role, False)) or in_window
 
 

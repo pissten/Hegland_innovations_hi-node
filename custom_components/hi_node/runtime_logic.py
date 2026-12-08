@@ -57,3 +57,47 @@ def next_oven_mismatch(
 def should_notify_alarm(previous: bool, current: bool) -> bool:
     """Varsle bare når alarmen går fra av til på."""
     return bool(current and not previous)
+
+
+def physical_toggle_override(current_override: bool, new_state: str) -> tuple[bool, bool]:
+    """Beregn (next_override, start_timer) fra fysisk bryterendring av bruker.
+
+    Ved manuell ON startes tidsstyrt override. Ved manuell OFF oppheves bare
+    eventuell aktiv override (aldri tving PÅ igjen når brukeren slo av).
+    """
+    if new_state == "on":
+        return True, True
+    if new_state == "off":
+        return False, False
+    return bool(current_override), False
+
+
+def notify_call_spec(
+    target: str,
+    *,
+    title: str,
+    message: str,
+    notify_entities: set[str] | frozenset[str] = frozenset(),
+) -> tuple[str, str, dict] | None:
+    """Velg riktig notify-tjenestekall for både entity-id og klassisk tjenestenavn."""
+    clean = str(target or "").strip()
+    if not clean.startswith("notify.") or len(clean) <= len("notify."):
+        return None
+    if clean in notify_entities:
+        return ("notify", "send_message", {"entity_id": clean, "title": title, "message": message})
+    service = clean.removeprefix("notify.")
+    if service == "send_message":
+        return None
+    return ("notify", service, {"title": title, "message": message})
+
+
+def should_run_door_pulse(
+    *,
+    feature_enabled: bool,
+    door_currently_on: bool | None,
+    busy: bool,
+) -> bool:
+    """Dørpuls kjører kun når modulen er på, ikke allerede pulser, og dør er av."""
+    if not feature_enabled or busy:
+        return False
+    return door_currently_on is not True

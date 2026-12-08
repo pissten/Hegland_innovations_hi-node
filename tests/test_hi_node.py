@@ -146,6 +146,44 @@ class BrainTests(unittest.TestCase):
         self.assertTrue(closed.door)
         self.assertTrue(closed.light)
 
+    def test_door_webhook_only_waits_for_vipps_when_online_but_falls_back_to_ical(self):
+        start = T0 - timedelta(minutes=1)
+        end = T0 + timedelta(minutes=55)
+        online_locked = decide(
+            _state(
+                fallback=False,
+                door_webhook_only=True,
+                commands={"oven": True, "door": False, "light": True},
+                events=[(start, end)],
+            ),
+            T0,
+        )
+        self.assertFalse(online_locked.door)
+        self.assertTrue(online_locked.oven)
+        self.assertTrue(online_locked.light)
+
+        online_vipps = decide(
+            _state(
+                fallback=False,
+                door_webhook_only=True,
+                commands={"oven": True, "door": True, "light": True},
+                events=[(start, end)],
+            ),
+            T0,
+        )
+        self.assertTrue(online_vipps.door)
+
+        offline_fallback = decide(
+            _state(
+                fallback=True,
+                door_webhook_only=True,
+                commands={"oven": False, "door": False, "light": False},
+                events=[(start, end)],
+            ),
+            T0,
+        )
+        self.assertTrue(offline_fallback.door)
+
     def test_manual_override_beats_booking(self):
         decision = decide(
             _state(

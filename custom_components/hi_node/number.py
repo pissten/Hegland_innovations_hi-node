@@ -135,6 +135,19 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 "oven",
             )
         )
+    if has_feature(runtime.normalized, "door_pulse"):
+        entities.append(
+            PlainNumber(
+                runtime,
+                "door_pulse_seconds",
+                "Dørpuls varighet",
+                1,
+                60,
+                1,
+                "s",
+                "door",
+            )
+        )
     async_add_entities(entities)
 
 

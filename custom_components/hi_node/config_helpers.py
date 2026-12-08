@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .features import DEFAULT_BINDINGS, DEFAULT_FEATURES, FEATURE_KEYS
+from .features import DEFAULT_BINDINGS, DEFAULT_FEATURES, FEATURE_KEYS, parse_notify_targets
 
 _CLOCK_PATTERN = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
@@ -71,9 +71,20 @@ def validate_bindings(features: dict, bindings: dict) -> dict[str, str]:
         bindings.get("heater_power_entity")
     ):
         errors["heater_power_entity"] = "harvia_binding"
+    if features.get("door_pulse"):
+        pulse_input = bindings.get("door_pulse_input_entity")
+        if _filled_entity(pulse_input) and not str(pulse_input).strip().startswith("binary_sensor."):
+            errors["door_pulse_input_entity"] = "door_pulse_input_binding"
     if features.get("runtime_notify"):
-        entity_id = bindings.get("notify_entity")
-        if not isinstance(entity_id, str) or not entity_id.startswith("notify."):
+        raw_notify = bindings.get("notify_entity")
+        targets = parse_notify_targets(raw_notify)
+        if isinstance(raw_notify, str):
+            raw_parts = [p.strip() for p in raw_notify.split(",") if p.strip()]
+        elif isinstance(raw_notify, (list, tuple, set)):
+            raw_parts = [str(p).strip() for p in raw_notify if str(p).strip()]
+        else:
+            raw_parts = []
+        if not targets or len(targets) != len(raw_parts):
             errors["notify_entity"] = "notify_binding"
     if errors:
         errors["base"] = "bindings_incomplete"
@@ -92,8 +103,11 @@ def merge_bindings_from_input(user_input: dict, features: dict) -> dict:
     if features.get("harvia_12h"):
         merged["heater_power_entity"] = user_input.get("heater_power_entity") or None
         merged["remaining_time_entity"] = user_input.get("remaining_time_entity") or None
+    if features.get("door_pulse"):
+        merged["door_pulse_input_entity"] = user_input.get("door_pulse_input_entity") or None
     if features.get("runtime_notify"):
-        merged["notify_entity"] = user_input.get("notify_entity") or None
+        targets = parse_notify_targets(user_input.get("notify_entity"))
+        merged["notify_entity"] = ", ".join(targets) if targets else None
     return merged
 
 
