@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import re
 
-from .features import DEFAULT_BINDINGS, DEFAULT_FEATURES, FEATURE_KEYS, parse_notify_targets
+from .features import (
+    DEFAULT_BINDINGS,
+    DEFAULT_FEATURES,
+    FEATURE_KEYS,
+    parse_entity_list,
+    parse_notify_targets,
+)
 
 _CLOCK_PATTERN = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
@@ -86,6 +92,24 @@ def validate_bindings(features: dict, bindings: dict) -> dict[str, str]:
             raw_parts = []
         if not targets or len(targets) != len(raw_parts):
             errors["notify_entity"] = "notify_binding"
+    if features.get("harvia_12h") or features.get("runtime_alarm"):
+        breaker = bindings.get("breaker_entity")
+        if _filled_entity(breaker) and not str(breaker).strip().startswith("binary_sensor."):
+            errors["breaker_entity"] = "breaker_binding"
+        online = bindings.get("harvia_online_entity")
+        if _filled_entity(online) and not str(online).strip().startswith("binary_sensor."):
+            errors["harvia_online_entity"] = "harvia_online_binding"
+        raw_voltages = bindings.get("voltage_entities")
+        if isinstance(raw_voltages, str):
+            raw_v_parts = [p.strip() for p in raw_voltages.split(",") if p.strip()]
+        elif isinstance(raw_voltages, (list, tuple, set)):
+            raw_v_parts = [str(p).strip() for p in raw_voltages if str(p).strip()]
+        else:
+            raw_v_parts = []
+        if raw_v_parts:
+            parsed_v = parse_entity_list(raw_v_parts, domain="sensor")
+            if len(parsed_v) != len(raw_v_parts):
+                errors["voltage_entities"] = "voltage_binding"
     if errors:
         errors["base"] = "bindings_incomplete"
     return errors
@@ -108,6 +132,16 @@ def merge_bindings_from_input(user_input: dict, features: dict) -> dict:
     if features.get("runtime_notify"):
         targets = parse_notify_targets(user_input.get("notify_entity"))
         merged["notify_entity"] = ", ".join(targets) if targets else None
+    if features.get("harvia_12h") or features.get("runtime_alarm"):
+        merged["breaker_entity"] = user_input.get("breaker_entity") or None
+        merged["harvia_online_entity"] = user_input.get("harvia_online_entity") or None
+        voltage_targets = parse_entity_list(
+            user_input.get("voltage_entities"),
+            domain="sensor",
+        )
+        merged["voltage_entities"] = (
+            ", ".join(voltage_targets) if voltage_targets else None
+        )
     return merged
 
 

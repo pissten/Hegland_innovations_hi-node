@@ -2,7 +2,138 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime
+
+from .const import VOLTAGE_FAULT_THRESHOLD_V
+
+
+@dataclass(frozen=True)
+class OvenHealth:
+    """Samlet helsevurdering for ovnskurs og Harvia-kommunikasjon."""
+
+    fault_code: str | None = None
+    healthy: bool = True
+    power_supply_ok: bool | None = None
+    harvia_online: bool | None = None
+    reason: str = "OK"
+    details: dict = field(default_factory=dict)
+
+
+def evaluate_oven_health(
+    *,
+    breaker_state: str | None = None,
+    breaker_device_class: str | None = None,
+    voltages: dict[str, float | None] | None = None,
+    harvia_online_state: str | None = None,
+    harvia_power_state: str | None = None,
+    voltage_threshold_v: float = VOLTAGE_FAULT_THRESHOLD_V,
+) -> OvenHealth:
+    """Vurder ovnshelse ut fra mekanisk sikring, spenning (aldri W/A) og Harvia-kontakt.
+
+    Prioritet:
+    1. breaker_tripped  (hjelpekontakt på sikring)
+    2. voltage_loss     (én eller flere spenningsfaser < terskel)
+    3. harvia_offline   (lokal online-sensor er off)
+    4. harvia_unavailable (Harvia-entitet er unavailable/unknown)
+    """
+    voltages_map = dict(voltages or {})
+    power_supply_ok: bool | None = None
+    harvia_online: bool | None = None
+
+    if breaker_state in ("on", "off"):
+        if breaker_device_class in ("problem", "safety"):
+            power_supply_ok = breaker_state != "on"
+        else:
+            power_supply_ok = breaker_state == "on"
+        if not power_supply_ok:
+            return OvenHealth(
+                fault_code="breaker_tripped",
+                healthy=False,
+                power_supply_ok=False,
+                harvia_online=False if harvia_online_state == "off" else None,
+                reason="Sikring for badstueovn har løst ut",
+                details={"breaker_state": breaker_state, "voltages": voltages_map},
+            )
+
+    low_phases = {
+        entity_id: value
+        for entity_id, value in voltages_map.items()
+        if value is not None and value < voltage_threshold_v
+    }
+    if voltages_map:
+        if low_phases:
+            phase_text = ", ".join(f"{eid}: {val:.1f} V" for eid, val in sorted(low_phases.items()))
+            return OvenHealth(
+                fault_code="voltage_loss",
+                healthy=False,
+                power_supply_ok=False,
+                harvia_online=False if harvia_online_state == "off" else None,
+                reason=f"Spenning mangler på ovnskurs ({phase_text})",
+                details={"low_phases": low_phases, "voltages": voltages_map},
+            )
+        if any(value is not None for value in voltages_map.values()):
+            power_supply_ok = True
+
+    if harvia_online_state == "off":
+        return OvenHealth(
+            fault_code="harvia_offline",
+            healthy=False,
+            power_supply_ok=power_supply_ok,
+            harvia_online=False,
+            reason="Harvia er offline – ingen lokal kontakt (sjekk sikring/WiFi)",
+            details={"voltages": voltages_map},
+        )
+    if harvia_online_state == "on":
+        harvia_online = True
+
+    if harvia_power_state in ("unavailable", "unknown"):
+        return OvenHealth(
+            fault_code="harvia_unavailable",
+            healthy=False,
+            power_supply_ok=power_supply_ok,
+            harvia_online=harvia_online,
+            reason="Harvia-integrasjonen er utilgjengelig (unknown/unavailable)",
+            details={"harvia_power_state": harvia_power_state, "voltages": voltages_map},
+        )
+
+    return OvenHealth(
+        fault_code=None,
+        healthy=True,
+        power_supply_ok=power_supply_ok,
+        harvia_online=harvia_online,
+        reason="OK",
+        details={"voltages": voltages_map},
+    )
+
+
+def next_health_alarm(
+    fault_since: str | None,
+    previous_code: str | None,
+    *,
+    health: OvenHealth,
+    now: datetime,
+    physical_delay_seconds: float,
+    comm_delay_seconds: float,
+) -> tuple[str | None, str | None, bool]:
+    """Beregn debouncet (fault_since, fault_code, alarm_active) for ovnshelse."""
+    if health.healthy or not health.fault_code:
+        return None, None, False
+    delay = (
+        physical_delay_seconds
+        if health.fault_code in ("breaker_tripped", "voltage_loss")
+        else comm_delay_seconds
+    )
+    since = None
+    if fault_since and previous_code == health.fault_code:
+        try:
+            since = datetime.fromisoformat(fault_since)
+        except (TypeError, ValueError):
+            pass
+    if since is None:
+        since = now
+    elapsed = max(0.0, (now - since).total_seconds())
+    return since.isoformat(), health.fault_code, elapsed >= max(0.0, float(delay))
 
 
 def expire_overrides(

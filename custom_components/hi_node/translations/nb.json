@@ -70,7 +70,10 @@
           "heater_power_entity": "* Harvia strømbryter",
           "remaining_time_entity": "Harvia gjenstående tid (valgfri)",
           "door_pulse_input_entity": "Nøkkelbryter-inngang for dørpuls (valgfri)",
-          "notify_entity": "* Varslingstjenester / -enheter"
+          "notify_entity": "* Varslingstjenester / -enheter",
+          "breaker_entity": "Hjelpekontakt på sikring (HKL-inngang, valgfri)",
+          "harvia_online_entity": "Online-sensor for Harvia (f.eks. WiFi-klient på ruter, valgfri)",
+          "voltage_entities": "Spenningssensorer for ovnskurs (V, f.eks. Shelly 3EM fase A/B/C – alarm ved < 100 V, valgfri)"
         }
       },
       "schedule": {
@@ -102,6 +105,9 @@
       "frost_binding": "Frostvakt krever climate-entitet eller temperatursensor",
       "harvia_binding": "Velg strømbryter for Harvia, eller skru av Harvia 12-timers sikring",
       "door_pulse_input_binding": "Inngang for dørpuls må være en binary_sensor, eller la feltet stå tomt",
+      "breaker_binding": "Sikringskontakt må være en binary_sensor, eller la feltet stå tomt",
+      "harvia_online_binding": "Harvia online-sensor må være en binary_sensor, eller la feltet stå tomt",
+      "voltage_binding": "Spenningssensorer må være sensor-entiteter, eller la feltet stå tomt",
       "notify_binding": "Velg minst én gyldig notify-tjeneste eller -enhet, eller skru av pushvarsel",
       "required_binding": "Dette feltet er påkrevd",
       "bindings_incomplete": "Fyll ut påkrevde bindinger før du går videre. Tømte felt må velges på nytt, eller skru av funksjonen.",
@@ -169,7 +175,10 @@
           "heater_power_entity": "* Harvia strømbryter",
           "remaining_time_entity": "Harvia gjenstående tid (valgfri)",
           "door_pulse_input_entity": "Nøkkelbryter-inngang for dørpuls (valgfri)",
-          "notify_entity": "* Varslingstjenester / -enheter"
+          "notify_entity": "* Varslingstjenester / -enheter",
+          "breaker_entity": "Hjelpekontakt på sikring (HKL-inngang, valgfri)",
+          "harvia_online_entity": "Online-sensor for Harvia (f.eks. WiFi-klient på ruter, valgfri)",
+          "voltage_entities": "Spenningssensorer for ovnskurs (V, f.eks. Shelly 3EM fase A/B/C – alarm ved < 100 V, valgfri)"
         }
       },
       "schedule": {
@@ -218,6 +227,9 @@
       "frost_binding": "Frostvakt krever climate-entitet eller temperatursensor",
       "harvia_binding": "Velg strømbryter for Harvia, eller skru av Harvia 12-timers sikring",
       "door_pulse_input_binding": "Inngang for dørpuls må være en binary_sensor, eller la feltet stå tomt",
+      "breaker_binding": "Sikringskontakt må være en binary_sensor, eller la feltet stå tomt",
+      "harvia_online_binding": "Harvia online-sensor må være en binary_sensor, eller la feltet stå tomt",
+      "voltage_binding": "Spenningssensorer må være sensor-entiteter, eller la feltet stå tomt",
       "notify_binding": "Velg minst én gyldig notify-tjeneste eller -enhet, eller skru av pushvarsel",
       "required_binding": "Dette feltet er påkrevd",
       "bindings_incomplete": "Fyll ut påkrevde bindinger før du går videre. Tømte felt må velges på nytt, eller skru av funksjonen.",

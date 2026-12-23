@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "custom_components"))
 
 from hi_node.runtime_logic import (  # noqa: E402
+    evaluate_oven_health,
     expire_overrides,
+    next_health_alarm,
     next_oven_mismatch,
     notify_call_spec,
     physical_toggle_override,
@@ -153,6 +155,128 @@ class DoorPulseRuleTests(unittest.TestCase):
         self.assertFalse(should_run_door_pulse(feature_enabled=True, door_currently_on=True, busy=False))
         self.assertFalse(should_run_door_pulse(feature_enabled=False, door_currently_on=False, busy=False))
         self.assertFalse(should_run_door_pulse(feature_enabled=True, door_currently_on=False, busy=True))
+
+
+class OvenHealthTests(unittest.TestCase):
+    def test_healthy_when_all_optional_bindings_absent_or_normal(self):
+        self.assertTrue(evaluate_oven_health().healthy)
+        health = evaluate_oven_health(
+            breaker_state="on",
+            breaker_device_class="power",
+            voltages={"sensor.phase_a_v": 231.0, "sensor.phase_b_v": 229.5},
+            harvia_online_state="on",
+            harvia_power_state="on",
+        )
+        self.assertTrue(health.healthy)
+        self.assertIsNone(health.fault_code)
+        self.assertTrue(health.power_supply_ok)
+        self.assertTrue(health.harvia_online)
+
+    def test_breaker_tripped_handles_raw_and_problem_device_classes(self):
+        raw_fault = evaluate_oven_health(
+            breaker_state="off",
+            breaker_device_class=None,
+            harvia_online_state="off",
+        )
+        self.assertEqual(raw_fault.fault_code, "breaker_tripped")
+        self.assertFalse(raw_fault.power_supply_ok)
+        self.assertFalse(raw_fault.healthy)
+
+        prob_fault = evaluate_oven_health(
+            breaker_state="on",
+            breaker_device_class="problem",
+        )
+        self.assertEqual(prob_fault.fault_code, "breaker_tripped")
+        self.assertFalse(prob_fault.power_supply_ok)
+
+        prob_ok = evaluate_oven_health(
+            breaker_state="off",
+            breaker_device_class="safety",
+        )
+        self.assertTrue(prob_ok.healthy)
+        self.assertTrue(prob_ok.power_supply_ok)
+
+    def test_voltage_loss_detects_missing_phase_and_ignores_none(self):
+        fault = evaluate_oven_health(
+            voltages={
+                "sensor.phase_a_v": 230.0,
+                "sensor.phase_b_v": 0.0,
+                "sensor.phase_c_v": 231.0,
+            },
+            harvia_online_state="off",
+        )
+        self.assertEqual(fault.fault_code, "voltage_loss")
+        self.assertFalse(fault.power_supply_ok)
+        self.assertIn("sensor.phase_b_v", fault.reason)
+
+        ok = evaluate_oven_health(voltages={"sensor.phase_a_v": None})
+        self.assertTrue(ok.healthy)
+
+    def test_harvia_offline_and_unavailable_priority(self):
+        offline = evaluate_oven_health(
+            harvia_online_state="off",
+            harvia_power_state="unavailable",
+        )
+        self.assertEqual(offline.fault_code, "harvia_offline")
+        self.assertFalse(offline.harvia_online)
+
+        unavail = evaluate_oven_health(
+            harvia_online_state="on",
+            harvia_power_state="unavailable",
+        )
+        self.assertEqual(unavail.fault_code, "harvia_unavailable")
+        self.assertTrue(unavail.harvia_online)
+
+    def test_health_alarm_uses_physical_and_comm_delays(self):
+        physical = evaluate_oven_health(breaker_state="off")
+        since, code, active = next_health_alarm(
+            None,
+            None,
+            health=physical,
+            now=NOW,
+            physical_delay_seconds=10,
+            comm_delay_seconds=45,
+        )
+        self.assertEqual(code, "breaker_tripped")
+        self.assertFalse(active)
+        _, _, active = next_health_alarm(
+            since,
+            code,
+            health=physical,
+            now=NOW + timedelta(seconds=10),
+            physical_delay_seconds=10,
+            comm_delay_seconds=45,
+        )
+        self.assertTrue(active)
+
+        comm = evaluate_oven_health(harvia_online_state="off")
+        since, code, active = next_health_alarm(
+            None,
+            None,
+            health=comm,
+            now=NOW,
+            physical_delay_seconds=10,
+            comm_delay_seconds=45,
+        )
+        self.assertFalse(active)
+        _, _, active = next_health_alarm(
+            since,
+            code,
+            health=comm,
+            now=NOW + timedelta(seconds=44),
+            physical_delay_seconds=10,
+            comm_delay_seconds=45,
+        )
+        self.assertFalse(active)
+        _, _, active = next_health_alarm(
+            since,
+            code,
+            health=comm,
+            now=NOW + timedelta(seconds=45),
+            physical_delay_seconds=10,
+            comm_delay_seconds=45,
+        )
+        self.assertTrue(active)
 
 
 if __name__ == "__main__":

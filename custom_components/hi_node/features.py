@@ -37,6 +37,9 @@ DEFAULT_BINDINGS = {
     "remaining_time_entity": None,
     "door_pulse_input_entity": None,
     "notify_entity": None,
+    "breaker_entity": None,
+    "harvia_online_entity": None,
+    "voltage_entities": None,
 }
 
 DEFAULT_SCHEDULE = {
@@ -61,8 +64,8 @@ DEFAULT_RUNTIME = {
 }
 
 
-def parse_notify_targets(raw) -> list[str]:
-    """Trekk ut gyldige notify.*-mål fra streng, kommaseparert tekst eller liste."""
+def parse_entity_list(raw, *, domain: str) -> list[str]:
+    """Trekk ut gyldige `<domain>.*`-entiteter fra streng, kommaseparert tekst eller liste."""
     if raw is None:
         return []
     if isinstance(raw, str):
@@ -71,11 +74,17 @@ def parse_notify_targets(raw) -> list[str]:
         items = [str(part).strip() for part in raw]
     else:
         return []
+    prefix = f"{domain}."
     targets: list[str] = []
     for item in items:
-        if item.startswith("notify.") and len(item) > len("notify.") and item not in targets:
+        if item.startswith(prefix) and len(item) > len(prefix) and item not in targets:
             targets.append(item)
     return targets
+
+
+def parse_notify_targets(raw) -> list[str]:
+    """Trekk ut gyldige notify.*-mål fra streng, kommaseparert tekst eller liste."""
+    return parse_entity_list(raw, domain="notify")
 
 
 def normalize_entry_data(data: dict) -> dict:
@@ -104,6 +113,10 @@ def normalize_entry_data(data: dict) -> dict:
     elif isinstance(bindings.get("notify_entity"), (list, tuple, set)):
         parsed = parse_notify_targets(bindings["notify_entity"])
         bindings["notify_entity"] = ", ".join(parsed) if parsed else None
+
+    if isinstance(bindings.get("voltage_entities"), (list, tuple, set)):
+        parsed_v = parse_entity_list(bindings["voltage_entities"], domain="sensor")
+        bindings["voltage_entities"] = ", ".join(parsed_v) if parsed_v else None
 
     if "climate" not in existing_features and bindings.get("climate_entity"):
         features["climate"] = True

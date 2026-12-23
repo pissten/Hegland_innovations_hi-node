@@ -22,7 +22,14 @@ from homeassistant.util import dt as dt_util
 from .brain import RoleState, decide, next_frost_calling, parse_command
 from .calendar_feed import in_margin_window, parse_ical
 from .climate_control import target_c_for_reason
-from .const import DEFAULT_MARGINS, DOMAIN, RESET_HOLD_SECONDS, ROLES
+from .const import (
+    DEFAULT_MARGINS,
+    DOMAIN,
+    HEALTH_PHYSICAL_DELAY_SECONDS,
+    RESET_HOLD_SECONDS,
+    ROLES,
+    VOLTAGE_FAULT_THRESHOLD_V,
+)
 from .harvia_reset import (
     automatic_reset_reason,
     parse_remaining_minutes,
@@ -46,6 +53,7 @@ from .features import (
     binding,
     has_feature,
     normalize_entry_data,
+    parse_entity_list,
     parse_notify_targets,
     schedule_active,
 )
@@ -58,7 +66,10 @@ from .grunnvarme_calendar import (
 from .health import HealthTracker
 from .profiles import profile_by_id, render_profile
 from .runtime_logic import (
+    OvenHealth,
+    evaluate_oven_health,
     expire_overrides,
+    next_health_alarm,
     next_oven_mismatch,
     notify_call_spec,
     physical_toggle_override,
@@ -103,6 +114,10 @@ def _blank_state() -> dict:
         "door_pulse_busy": False,
         "mismatch_since": None,
         "oven_mismatch": False,
+        "health_fault_since": None,
+        "health_fault_code": None,
+        "health_alarm": False,
+        "health_reason": "OK",
         "margins_seen_at": None,
         "margins_seeded": False,
         "margins_dirty": False,
@@ -222,7 +237,9 @@ class HiNodeRuntime:
         self._unsubs.append(
             async_track_time_interval(self.hass, self._ical_tick, timedelta(minutes=15))
         )
-        harvia_entities = self._harvia_watch_entities()
+        harvia_entities = list(
+            dict.fromkeys([*self._harvia_watch_entities(), *self._health_watch_entities()])
+        )
         if harvia_entities:
             self._unsubs.append(
                 async_track_state_change_event(
@@ -732,6 +749,8 @@ class HiNodeRuntime:
         self._update_frost_calling()
         state = self.role_state(now)
         decision = decide(state, now)
+        health = self._evaluate_health()
+        self.health = health
         if self._harvia_available():
             remaining_minutes = self._harvia_remaining_minutes()
             power_is_on = self._switch_state(
@@ -762,6 +781,10 @@ class HiNodeRuntime:
                     self.data.get("harvia_power_off_handled")
                 ),
                 in_booking=in_booking,
+                last_reset=self.data.get("last_reset"),
+                now=now,
+                harvia_online=health.harvia_online,
+                power_supply_ok=health.power_supply_ok,
             )
             if reset_reason and await self._run_harvia_reset(now, reset_reason):
                 state = self.role_state(now)
@@ -778,7 +801,8 @@ class HiNodeRuntime:
         if not decision.oven and decision.reason != "heater_12h":
             self.data["oven_on_since"] = None
         self.decision = decision
-        await self._update_oven_mismatch(decision, now)
+        await self._update_health_alarm(health, now)
+        await self._update_oven_mismatch(decision, now, health)
         for module in self.modules():
             for role, entity_id in (module.get("roles") or {}).items():
                 if role in ROLES and entity_id:
@@ -853,7 +877,83 @@ class HiNodeRuntime:
             return False
         return None
 
-    async def _update_oven_mismatch(self, decision, now) -> None:
+    def _health_watch_entities(self) -> list[str]:
+        entities: list[str] = []
+        for key in ("breaker_entity", "harvia_online_entity"):
+            entity_id = binding(self.normalized, key)
+            if entity_id:
+                entities.append(entity_id)
+        entities.extend(
+            parse_entity_list(
+                binding(self.normalized, "voltage_entities"),
+                domain="sensor",
+            )
+        )
+        return list(dict.fromkeys(entities))
+
+    def _voltage_readings(self) -> dict[str, float | None]:
+        readings: dict[str, float | None] = {}
+        for entity_id in parse_entity_list(
+            binding(self.normalized, "voltage_entities"),
+            domain="sensor",
+        ):
+            state = self.hass.states.get(entity_id)
+            readings[entity_id] = None if state is None else _temperature_value(state.state)
+        return readings
+
+    def _evaluate_health(self) -> OvenHealth:
+        breaker_entity = binding(self.normalized, "breaker_entity")
+        breaker_obj = self.hass.states.get(breaker_entity) if breaker_entity else None
+        online_entity = binding(self.normalized, "harvia_online_entity")
+        online_obj = self.hass.states.get(online_entity) if online_entity else None
+        power_entity = binding(self.normalized, "heater_power_entity")
+        power_obj = self.hass.states.get(power_entity) if power_entity else None
+        return evaluate_oven_health(
+            breaker_state=None if breaker_obj is None else breaker_obj.state,
+            breaker_device_class=(
+                None
+                if breaker_obj is None
+                else (breaker_obj.attributes or {}).get("device_class")
+            ),
+            voltages=self._voltage_readings(),
+            harvia_online_state=None if online_obj is None else online_obj.state,
+            harvia_power_state=None if power_obj is None else power_obj.state,
+            voltage_threshold_v=VOLTAGE_FAULT_THRESHOLD_V,
+        )
+
+    async def _update_health_alarm(self, health: OvenHealth, now) -> None:
+        previous_alarm = bool(self.data.get("health_alarm"))
+        previous_code = self.data.get("health_fault_code")
+        since, code, alarm = next_health_alarm(
+            self.data.get("health_fault_since"),
+            previous_code,
+            health=health,
+            now=now,
+            physical_delay_seconds=HEALTH_PHYSICAL_DELAY_SECONDS,
+            comm_delay_seconds=float(self.data.get("alarm_delay_seconds") or 45),
+        )
+        self.data["health_fault_since"] = since
+        self.data["health_fault_code"] = code
+        self.data["health_alarm"] = alarm
+        self.data["health_reason"] = health.reason
+        if (
+            alarm
+            and (not previous_alarm or code != previous_code)
+            and has_feature(self.normalized, "runtime_alarm")
+            and has_feature(self.normalized, "runtime_notify")
+        ):
+            titles = {
+                "breaker_tripped": f"🚨 {self.entry.title}: Sikring utløst!",
+                "voltage_loss": f"🚨 {self.entry.title}: Spenning borte!",
+                "harvia_offline": f"🚨 {self.entry.title}: Harvia offline!",
+                "harvia_unavailable": f"⚠️ {self.entry.title}: Harvia utilgjengelig",
+            }
+            await self._send_alarm_notification(
+                title=titles.get(code or "", f"🚨 HI-node: {self.entry.title}"),
+                message=health.reason,
+            )
+
+    async def _update_oven_mismatch(self, decision, now, health: OvenHealth | None = None) -> None:
         previous = bool(self.data.get("oven_mismatch"))
         if not has_feature(self.normalized, "runtime_alarm"):
             self.data["mismatch_since"] = None
@@ -874,8 +974,10 @@ class HiNodeRuntime:
         )
         self.data["mismatch_since"] = since
         self.data["oven_mismatch"] = alarm
+        specific_fault_active = health is not None and not health.healthy
         if (
-            should_notify_alarm(previous, alarm)
+            not specific_fault_active
+            and should_notify_alarm(previous, alarm)
             and has_feature(self.normalized, "runtime_notify")
         ):
             await self._send_alarm_notification()

@@ -8,7 +8,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .entity import HiEntity
-from .features import has_feature
+from .features import binding, has_feature
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -23,6 +23,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
         entities.append(GrunnvarmeScheduleActive(runtime))
     if has_feature(runtime.normalized, "runtime_alarm"):
         entities.append(OvenMismatch(runtime))
+    if has_feature(runtime.normalized, "runtime_alarm") or any(
+        binding(runtime.normalized, key)
+        for key in ("breaker_entity", "harvia_online_entity", "voltage_entities")
+    ):
+        entities.append(OvenHealthProblem(runtime))
     async_add_entities(entities)
 
 
@@ -98,4 +103,31 @@ class OvenMismatch(HiEntity, BinarySensorEntity):
         return {
             "mismatch_since": self.runtime.data.get("mismatch_since"),
             "delay_seconds": self.runtime.data.get("alarm_delay_seconds"),
+        }
+
+
+class OvenHealthProblem(HiEntity, BinarySensorEntity):
+    """Problem-sensor for sikring, spenning og Harvia-kontakt."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, runtime) -> None:
+        super().__init__(runtime, "oven_health_problem", "Ovnskurs-problem", group="oven")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.runtime.data.get("health_alarm"))
+
+    @property
+    def extra_state_attributes(self):
+        health = getattr(self.runtime, "health", None)
+        return {
+            "fault_code": None if health is None else health.fault_code,
+            "reason": self.runtime.data.get("health_reason") or "OK",
+            "power_supply_ok": None if health is None else health.power_supply_ok,
+            "harvia_online": None if health is None else health.harvia_online,
+            "voltages": (
+                {} if health is None else health.details.get("voltages", {})
+            ),
+            "fault_since": self.runtime.data.get("health_fault_since"),
         }

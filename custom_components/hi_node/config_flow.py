@@ -36,6 +36,7 @@ from .features import (
     DEFAULT_SCHEDULE,
     DEFAULT_TEMPS,
     normalize_entry_data,
+    parse_entity_list,
     parse_notify_targets,
 )
 from .profiles import device_name_for, entity_id_for, load_manifest, profile_by_id, slugify
@@ -43,6 +44,9 @@ from .profiles import device_name_for, entity_id_for, load_manifest, profile_by_
 _SWITCH = EntitySelector(EntitySelectorConfig(domain="switch"))
 _BINARY_SENSOR = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
 _TEMPERATURE = EntitySelector(EntitySelectorConfig(domain="sensor"))
+_VOLTAGE_SENSORS = EntitySelector(
+    EntitySelectorConfig(domain="sensor", device_class="voltage", multiple=True)
+)
 _CLIMATE = EntitySelector(EntitySelectorConfig(domain="climate"))
 _NUMBER = NumberSelector(
     NumberSelectorConfig(min=0, max=150, step=1, mode=NumberSelectorMode.BOX)
@@ -194,6 +198,10 @@ def _bindings_schema(
         fields[vol.Optional("door_pulse_input_entity")] = _BINARY_SENSOR
     if features.get("runtime_notify"):
         fields[vol.Optional("notify_entity")] = _notify_selector(hass, current_notify)
+    if features.get("harvia_12h") or features.get("runtime_alarm"):
+        fields[vol.Optional("breaker_entity")] = _BINARY_SENSOR
+        fields[vol.Optional("harvia_online_entity")] = _BINARY_SENSOR
+        fields[vol.Optional("voltage_entities")] = _VOLTAGE_SENSORS
     return vol.Schema(fields)
 
 
@@ -341,6 +349,12 @@ class _FeatureStepsMixin:
         )
         if current_notify:
             current_bindings["notify_entity"] = current_notify
+        current_voltages = parse_entity_list(
+            (self._draft.get("bindings") or {}).get("voltage_entities"),
+            domain="sensor",
+        )
+        if current_voltages:
+            current_bindings["voltage_entities"] = current_voltages
         if user_input is not None:
             bindings = merge_bindings_from_input(user_input, features)
             errors = validate_bindings(features, bindings)

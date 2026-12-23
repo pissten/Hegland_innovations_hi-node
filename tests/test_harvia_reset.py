@@ -123,6 +123,54 @@ class AutomaticResetReasonTests(unittest.TestCase):
             )
         )
 
+    def test_cooldown_blocks_repeat_resets_until_expired(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 12, 23, 13, 15, tzinfo=timezone.utc)
+        base = {
+            "feature_enabled": True,
+            "oven_desired": True,
+            "heater_limit_reached": False,
+            "remaining_minutes": 0,
+            "power_is_on": False,
+            "remaining_low_handled": False,
+            "power_off_handled": False,
+            "in_booking": True,
+            "now": now,
+            "cooldown_seconds": 180,
+        }
+        self.assertIsNone(
+            automatic_reset_reason(
+                **{**base, "last_reset": (now - timedelta(seconds=179)).isoformat()}
+            )
+        )
+        self.assertEqual(
+            automatic_reset_reason(
+                **{**base, "last_reset": (now - timedelta(seconds=180)).isoformat()}
+            ),
+            "feedback",
+        )
+
+    def test_offline_or_power_supply_fault_blocks_automatic_reset(self):
+        base = {
+            "feature_enabled": True,
+            "oven_desired": True,
+            "heater_limit_reached": True,
+            "remaining_minutes": 0,
+            "power_is_on": False,
+            "remaining_low_handled": False,
+            "power_off_handled": False,
+            "in_booking": True,
+        }
+        self.assertIsNone(automatic_reset_reason(**{**base, "harvia_online": False}))
+        self.assertIsNone(automatic_reset_reason(**{**base, "power_supply_ok": False}))
+        self.assertEqual(
+            automatic_reset_reason(
+                **{**base, "harvia_online": True, "power_supply_ok": True}
+            ),
+            "heater_12h",
+        )
+
 
 class _FakeServices:
     def __init__(self) -> None:
@@ -181,6 +229,42 @@ class ResetCycleTests(unittest.IsolatedAsyncioTestCase):
                     {"entity_id": "switch.hkl_er6_output1"},
                     True,
                 ),
+            ],
+        )
+
+    async def test_hkl_relay_turns_back_on_even_if_harvia_switch_fails(self):
+        class _FailingPowerHass:
+            def __init__(self) -> None:
+                self.calls = []
+                self.services = self
+
+            async def async_call(self, domain, service, data, *, blocking):
+                self.calls.append((domain, service, data["entity_id"]))
+                if data["entity_id"] == "switch.vaemt_power_switch":
+                    raise RuntimeError("start guard or cloud error")
+
+        hass = _FailingPowerHass()
+        old_off = harvia_reset.RESET_POWER_OFF_SECONDS
+        old_on = harvia_reset.RESET_POWER_ON_WAIT_SECONDS
+        harvia_reset.RESET_POWER_OFF_SECONDS = 0
+        harvia_reset.RESET_POWER_ON_WAIT_SECONDS = 0
+        try:
+            await run_reset_cycle(
+                hass,
+                "switch.hkl_er6_output1",
+                "switch.vaemt_power_switch",
+            )
+        finally:
+            harvia_reset.RESET_POWER_OFF_SECONDS = old_off
+            harvia_reset.RESET_POWER_ON_WAIT_SECONDS = old_on
+
+        self.assertEqual(
+            hass.calls,
+            [
+                ("switch", "turn_off", "switch.hkl_er6_output1"),
+                ("switch", "turn_off", "switch.vaemt_power_switch"),
+                ("switch", "turn_on", "switch.vaemt_power_switch"),
+                ("switch", "turn_on", "switch.hkl_er6_output1"),
             ],
         )
 

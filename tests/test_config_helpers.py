@@ -126,6 +126,49 @@ class ConfigHelperTests(unittest.TestCase):
         self.assertEqual(merged["door_pulse_input_entity"], "binary_sensor.hkl_input_01")
         self.assertEqual(merged["notify_entity"], "notify.mobile_app_a, notify.mobile_app_b")
 
+    def test_health_bindings_are_optional_and_validate_domains(self):
+        features = build_features_from_user_input({"harvia_12h": True, "runtime_alarm": True})
+        self.assertEqual(
+            validate_bindings(features, {"heater_power_entity": "switch.harvia_power"}),
+            {},
+        )
+        self.assertEqual(
+            validate_bindings(
+                features,
+                {
+                    "heater_power_entity": "switch.harvia_power",
+                    "breaker_entity": "binary_sensor.sikring",
+                    "harvia_online_entity": "binary_sensor.harvia_online",
+                    "voltage_entities": ["sensor.phase_a_v", "sensor.phase_b_v"],
+                },
+            ),
+            {},
+        )
+        errors = validate_bindings(
+            features,
+            {
+                "heater_power_entity": "switch.harvia_power",
+                "breaker_entity": "switch.bad",
+                "harvia_online_entity": "sensor.bad",
+                "voltage_entities": ["sensor.ok", "switch.bad"],
+            },
+        )
+        self.assertEqual(errors.get("breaker_entity"), "breaker_binding")
+        self.assertEqual(errors.get("harvia_online_entity"), "harvia_online_binding")
+        self.assertEqual(errors.get("voltage_entities"), "voltage_binding")
+        merged = merge_bindings_from_input(
+            {
+                "heater_power_entity": "switch.harvia_power",
+                "breaker_entity": "binary_sensor.sikring",
+                "harvia_online_entity": "binary_sensor.harvia_online",
+                "voltage_entities": ["sensor.phase_a_v", "sensor.phase_b_v"],
+            },
+            features,
+        )
+        self.assertEqual(merged["breaker_entity"], "binary_sensor.sikring")
+        self.assertEqual(merged["harvia_online_entity"], "binary_sensor.harvia_online")
+        self.assertEqual(merged["voltage_entities"], "sensor.phase_a_v, sensor.phase_b_v")
+
     def test_cleared_required_binding_blocks_save(self):
         features = build_features_from_user_input({"harvia_12h": True, "climate": True})
         errors = validate_bindings(

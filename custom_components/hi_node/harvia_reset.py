@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from datetime import datetime
+
+from .const import RESET_COOLDOWN_SECONDS
+
+_LOGGER = logging.getLogger(__name__)
 
 RESET_POWER_OFF_SECONDS = 10
 RESET_POWER_ON_WAIT_SECONDS = 8
@@ -35,6 +41,24 @@ def parse_remaining_minutes(state_str: str | None) -> int | None:
     return hours * 60 + minutes
 
 
+def _in_cooldown(
+    last_reset: str | None,
+    now: datetime | None,
+    cooldown_seconds: float,
+) -> bool:
+    if not last_reset or now is None or cooldown_seconds <= 0:
+        return False
+    try:
+        last_dt = datetime.fromisoformat(str(last_reset))
+    except (TypeError, ValueError):
+        return False
+    if last_dt.tzinfo is not None and now.tzinfo is None:
+        last_dt = last_dt.replace(tzinfo=None)
+    elif last_dt.tzinfo is None and now.tzinfo is not None:
+        last_dt = last_dt.replace(tzinfo=now.tzinfo)
+    return (now - last_dt).total_seconds() < cooldown_seconds
+
+
 def automatic_reset_reason(
     *,
     feature_enabled: bool,
@@ -47,13 +71,24 @@ def automatic_reset_reason(
     in_booking: bool = False,
     soft_minutes: int = PREEMPTIVE_SOFT_MINUTES,
     critical_minutes: int = PREEMPTIVE_CRITICAL_MINUTES,
+    last_reset: str | None = None,
+    now: datetime | None = None,
+    cooldown_seconds: float = RESET_COOLDOWN_SECONDS,
+    harvia_online: bool | None = None,
+    power_supply_ok: bool | None = None,
 ) -> str | None:
     """Velg resetårsak.
 
     Prefererer gap mellom bookinger (soft). Under aktiv booking resettes
     bare ved kritisk remaining, power-feedback eller lokal 12t-grense.
+    Ingen automatisk reset kjøres når strømforsyning/sikring er nede,
+    Harvia er offline, eller forrige reset ble kjørt innenfor cooldown.
     """
     if not feature_enabled or not oven_desired:
+        return None
+    if power_supply_ok is False or harvia_online is False:
+        return None
+    if _in_cooldown(last_reset, now, cooldown_seconds):
         return None
     if heater_limit_reached:
         return "heater_12h"
@@ -71,11 +106,21 @@ def automatic_reset_reason(
 
 
 async def run_reset_cycle(hass, oven_entity_id: str, power_entity_id: str) -> None:
-    """Slå av ovn og Harvia-strøm, vent, og start dem igjen i riktig rekkefølge."""
+    """Slå av ovn og Harvia-strøm, vent, og start dem igjen i riktig rekkefølge.
+
+    Feil på Harvia-bryteren (f.eks. utilgjengelig sky eller start-guard) må
+    aldri hindre at HKL-releet slås tilbake på.
+    """
     await _set_switch(hass, oven_entity_id, False)
-    await _set_switch(hass, power_entity_id, False)
+    try:
+        await _set_switch(hass, power_entity_id, False)
+    except Exception as err:
+        _LOGGER.warning("Klarte ikke å slå av %s under reset: %s", power_entity_id, err)
     await asyncio.sleep(RESET_POWER_OFF_SECONDS)
-    await _set_switch(hass, power_entity_id, True)
+    try:
+        await _set_switch(hass, power_entity_id, True)
+    except Exception as err:
+        _LOGGER.warning("Klarte ikke å slå på %s under reset: %s", power_entity_id, err)
     await asyncio.sleep(RESET_POWER_ON_WAIT_SECONDS)
     await _set_switch(hass, oven_entity_id, True)
 

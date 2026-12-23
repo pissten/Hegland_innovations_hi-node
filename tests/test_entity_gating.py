@@ -46,7 +46,8 @@ def _install_homeassistant_stubs() -> None:
     binary_sensor = types.ModuleType("homeassistant.components.binary_sensor")
     binary_sensor.BinarySensorEntity = type("BinarySensorEntity", (), {})
     binary_sensor.BinarySensorDeviceClass = types.SimpleNamespace(
-        CONNECTIVITY="connectivity"
+        CONNECTIVITY="connectivity",
+        PROBLEM="problem",
     )
     sys.modules[binary_sensor.__name__] = binary_sensor
 
@@ -159,6 +160,7 @@ class EntityGatingTests(unittest.TestCase):
         self.assertNotIn("override_remaining_oven", _suffixes(sensor, runtime))
         self.assertNotIn("override_minutes", _suffixes(number, runtime))
         self.assertNotIn("oven_mismatch", _suffixes(binary_sensor, runtime))
+        self.assertNotIn("oven_health_problem", _suffixes(binary_sensor, runtime))
         self.assertNotIn("alarm_delay_seconds", _suffixes(number, runtime))
         self.assertNotIn("door_pulse", _suffixes(button, runtime))
         self.assertNotIn("door_pulse_seconds", _suffixes(number, runtime))
@@ -217,6 +219,7 @@ class EntityGatingTests(unittest.TestCase):
         self.assertIn("override_remaining_light", _suffixes(sensor, runtime))
         self.assertIn("override_minutes", _suffixes(number, runtime))
         self.assertIn("oven_mismatch", _suffixes(binary_sensor, runtime))
+        self.assertIn("oven_health_problem", _suffixes(binary_sensor, runtime))
         self.assertIn("alarm_delay_seconds", _suffixes(number, runtime))
         self.assertIn("door_pulse", _suffixes(button, runtime))
         self.assertIn("door_pulse_seconds", _suffixes(number, runtime))

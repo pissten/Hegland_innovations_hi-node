@@ -138,6 +138,17 @@ class FeatureMigrationTests(unittest.TestCase):
             normalized["bindings"]["notify_entity"],
             "notify.mobile_app_a, notify.mobile_app_b",
         )
+        normalized_v = normalize_entry_data(
+            {
+                "bindings": {
+                    "voltage_entities": ["sensor.phase_a_v", "sensor.phase_b_v", "invalid"],
+                }
+            }
+        )
+        self.assertEqual(
+            normalized_v["bindings"]["voltage_entities"],
+            "sensor.phase_a_v, sensor.phase_b_v",
+        )
         self.assertFalse(normalized["features"]["door_pulse"])
         self.assertFalse(normalized["features"]["door_webhook_only"])
         self.assertEqual(normalized["runtime"]["door_pulse_seconds"], 5)
