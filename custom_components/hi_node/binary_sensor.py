@@ -126,6 +126,7 @@ class OvenHealthProblem(HiEntity, BinarySensorEntity):
             "reason": self.runtime.data.get("health_reason") or "OK",
             "power_supply_ok": None if health is None else health.power_supply_ok,
             "harvia_online": None if health is None else health.harvia_online,
+            "harvia_cloud_ok": None if health is None else health.harvia_cloud_ok,
             "voltages": (
                 {} if health is None else health.details.get("voltages", {})
             ),

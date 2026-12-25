@@ -10,14 +10,23 @@ from .const import VOLTAGE_FAULT_THRESHOLD_V
 
 @dataclass(frozen=True)
 class OvenHealth:
-    """Samlet helsevurdering for ovnskurs og Harvia-kommunikasjon."""
+    """Samlet 3-lags helsevurdering for ovnskurs, lokal WiFi og Harvia Cloud."""
 
     fault_code: str | None = None
     healthy: bool = True
     power_supply_ok: bool | None = None
     harvia_online: bool | None = None
+    harvia_cloud_ok: bool | None = None
     reason: str = "OK"
     details: dict = field(default_factory=dict)
+
+
+HEALTH_FAULT_TITLES: dict[str, str] = {
+    "breaker_tripped": "Sikring utløst!",
+    "voltage_loss": "Spenning borte!",
+    "harvia_offline": "Harvia offline!",
+    "harvia_unavailable": "Harvia utilgjengelig",
+}
 
 
 def evaluate_oven_health(
@@ -29,72 +38,119 @@ def evaluate_oven_health(
     harvia_power_state: str | None = None,
     voltage_threshold_v: float = VOLTAGE_FAULT_THRESHOLD_V,
 ) -> OvenHealth:
-    """Vurder ovnshelse ut fra mekanisk sikring, spenning (aldri W/A) og Harvia-kontakt.
+    """Vurder ovnshelse i tre uavhengige lag før høyeste prioritet velges.
 
-    Prioritet:
-    1. breaker_tripped  (hjelpekontakt på sikring)
-    2. voltage_loss     (én eller flere spenningsfaser < terskel)
-    3. harvia_offline   (lokal online-sensor er off)
-    4. harvia_unavailable (Harvia-entitet er unavailable/unknown)
+    Lag 1: Fysisk strømforsyning (hjelpekontakt på sikring + spenning, aldri W/A)
+    Lag 2: Lokal nettverkskontakt (harvia_online)
+    Lag 3: Sky-tilgjengelighet (Harvia-entitet unavailable/unknown)
     """
     voltages_map = dict(voltages or {})
-    power_supply_ok: bool | None = None
-    harvia_online: bool | None = None
 
+    # Lag 1: fysisk strømforsyning
+    breaker_ok: bool | None = None
     if breaker_state in ("on", "off"):
         if breaker_device_class in ("problem", "safety"):
-            power_supply_ok = breaker_state != "on"
+            breaker_ok = breaker_state != "on"
         else:
-            power_supply_ok = breaker_state == "on"
-        if not power_supply_ok:
-            return OvenHealth(
-                fault_code="breaker_tripped",
-                healthy=False,
-                power_supply_ok=False,
-                harvia_online=False if harvia_online_state == "off" else None,
-                reason="Sikring for badstueovn har løst ut",
-                details={"breaker_state": breaker_state, "voltages": voltages_map},
-            )
+            breaker_ok = breaker_state == "on"
 
     low_phases = {
         entity_id: value
         for entity_id, value in voltages_map.items()
         if value is not None and value < voltage_threshold_v
     }
-    if voltages_map:
-        if low_phases:
-            phase_text = ", ".join(f"{eid}: {val:.1f} V" for eid, val in sorted(low_phases.items()))
-            return OvenHealth(
-                fault_code="voltage_loss",
-                healthy=False,
-                power_supply_ok=False,
-                harvia_online=False if harvia_online_state == "off" else None,
-                reason=f"Spenning mangler på ovnskurs ({phase_text})",
-                details={"low_phases": low_phases, "voltages": voltages_map},
-            )
-        if any(value is not None for value in voltages_map.values()):
-            power_supply_ok = True
+    has_voltage_reading = any(value is not None for value in voltages_map.values())
 
-    if harvia_online_state == "off":
+    if breaker_ok is False or low_phases:
+        power_supply_ok: bool | None = False
+    elif breaker_ok is True or has_voltage_reading:
+        power_supply_ok = True
+    else:
+        power_supply_ok = None
+
+    # Lag 2: lokal WiFi/LAN-kontakt
+    if harvia_online_state == "on":
+        harvia_online: bool | None = True
+    elif harvia_online_state == "off":
+        harvia_online = False
+    else:
+        harvia_online = None
+
+    # Lag 3: Harvia Cloud / HA-entitet
+    if harvia_power_state in ("unavailable", "unknown"):
+        harvia_cloud_ok: bool | None = False
+    elif harvia_power_state in ("on", "off"):
+        harvia_cloud_ok = True
+    else:
+        harvia_cloud_ok = None
+
+    details = {"voltages": voltages_map}
+    if breaker_state is not None:
+        details["breaker_state"] = breaker_state
+    if low_phases:
+        details["low_phases"] = low_phases
+    if harvia_power_state is not None:
+        details["harvia_power_state"] = harvia_power_state
+
+    if breaker_ok is False:
+        return OvenHealth(
+            fault_code="breaker_tripped",
+            healthy=False,
+            power_supply_ok=power_supply_ok,
+            harvia_online=harvia_online,
+            harvia_cloud_ok=harvia_cloud_ok,
+            reason="Sikring for badstueovn har løst ut",
+            details=details,
+        )
+
+    if low_phases:
+        phase_text = ", ".join(
+            f"{eid}: {val:.1f} V" for eid, val in sorted(low_phases.items())
+        )
+        return OvenHealth(
+            fault_code="voltage_loss",
+            healthy=False,
+            power_supply_ok=power_supply_ok,
+            harvia_online=harvia_online,
+            harvia_cloud_ok=harvia_cloud_ok,
+            reason=f"Spenning mangler på ovnskurs ({phase_text})",
+            details=details,
+        )
+
+    if harvia_online is False:
+        reason = (
+            "Harvia mangler lokal WiFi-kontakt (spenning på kurs er OK)"
+            if power_supply_ok is True
+            else "Harvia er offline – ingen lokal kontakt (sjekk sikring/WiFi)"
+        )
         return OvenHealth(
             fault_code="harvia_offline",
             healthy=False,
             power_supply_ok=power_supply_ok,
-            harvia_online=False,
-            reason="Harvia er offline – ingen lokal kontakt (sjekk sikring/WiFi)",
-            details={"voltages": voltages_map},
+            harvia_online=harvia_online,
+            harvia_cloud_ok=harvia_cloud_ok,
+            reason=reason,
+            details=details,
         )
-    if harvia_online_state == "on":
-        harvia_online = True
 
-    if harvia_power_state in ("unavailable", "unknown"):
+    if harvia_cloud_ok is False:
+        if power_supply_ok is True and harvia_online is True:
+            reason = (
+                "Harvia har mistet kontakt med Harvia Cloud "
+                "(spenning og lokal WiFi er OK)"
+            )
+        elif power_supply_ok is True:
+            reason = "Harvia er utilgjengelig i skyen (spenning på kurs er OK)"
+        else:
+            reason = "Harvia er offline/utilgjengelig – sjekk sikring eller nett"
         return OvenHealth(
             fault_code="harvia_unavailable",
             healthy=False,
             power_supply_ok=power_supply_ok,
             harvia_online=harvia_online,
-            reason="Harvia-integrasjonen er utilgjengelig (unknown/unavailable)",
-            details={"harvia_power_state": harvia_power_state, "voltages": voltages_map},
+            harvia_cloud_ok=harvia_cloud_ok,
+            reason=reason,
+            details=details,
         )
 
     return OvenHealth(
@@ -102,9 +158,32 @@ def evaluate_oven_health(
         healthy=True,
         power_supply_ok=power_supply_ok,
         harvia_online=harvia_online,
+        harvia_cloud_ok=harvia_cloud_ok,
         reason="OK",
-        details={"voltages": voltages_map},
+        details=details,
     )
+
+
+def health_alarm_transition(
+    *,
+    previous_alarm: bool,
+    previous_code: str | None,
+    current_alarm: bool,
+    current_code: str | None,
+    health: OvenHealth,
+    entry_title: str,
+) -> tuple[str, str] | None:
+    """Returner (title, message) ved ny/endret helsealarm eller ved recovery."""
+    if current_alarm and (not previous_alarm or current_code != previous_code):
+        label = HEALTH_FAULT_TITLES.get(current_code or "", "Ovnskurs-problem")
+        icon = "⚠️" if current_code == "harvia_unavailable" else "🚨"
+        return (f"{icon} {entry_title}: {label}", health.reason)
+    if previous_alarm and not current_alarm and health.healthy:
+        return (
+            f"✅ {entry_title}: Tilbake i normal drift",
+            "Ovnskurs og Harvia-kontakt er tilbake til normalen.",
+        )
+    return None
 
 
 def next_health_alarm(

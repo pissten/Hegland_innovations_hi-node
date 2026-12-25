@@ -69,6 +69,7 @@ from .runtime_logic import (
     OvenHealth,
     evaluate_oven_health,
     expire_overrides,
+    health_alarm_transition,
     next_health_alarm,
     next_oven_mismatch,
     notify_call_spec,
@@ -246,6 +247,15 @@ class HiNodeRuntime:
                     self.hass,
                     harvia_entities,
                     self._harvia_state_changed,
+                )
+            )
+        climate_entity = binding(self.normalized, "climate_entity")
+        if has_feature(self.normalized, "climate") and climate_entity:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    [climate_entity],
+                    self._climate_availability_changed,
                 )
             )
         role_entities = list(self._role_entities())
@@ -502,6 +512,17 @@ class HiNodeRuntime:
         """Reager med en gang på Harvia-strøm og gjenstående tid."""
         await self._apply(dt_util.now())
 
+    async def _climate_availability_changed(self, event) -> None:
+        """Re-synk settpunkt og frostvakt når climate_entity krysser unavailable."""
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if old_state is None or new_state is None:
+            return
+        unavailable = ("unknown", "unavailable")
+        if (old_state.state in unavailable) == (new_state.state in unavailable):
+            return
+        await self._apply(dt_util.now())
+
     async def _physical_state_changed(self, event) -> None:
         """Start overstyring ved manuell ON; avslutt aktiv overstyring ved manuell OFF."""
         context = getattr(event, "context", None)
@@ -707,7 +728,7 @@ class HiNodeRuntime:
         climate_entity = binding(self.normalized, "climate_entity")
         if climate_entity:
             state = self.hass.states.get(climate_entity)
-            if state is None:
+            if state is None or state.state in ("unknown", "unavailable", "none", ""):
                 return None
             return _temperature_value(state.attributes.get("current_temperature"))
 
@@ -785,6 +806,7 @@ class HiNodeRuntime:
                 now=now,
                 harvia_online=health.harvia_online,
                 power_supply_ok=health.power_supply_ok,
+                harvia_available=health.harvia_cloud_ok,
             )
             if reset_reason and await self._run_harvia_reset(now, reset_reason):
                 state = self.role_state(now)
@@ -879,7 +901,7 @@ class HiNodeRuntime:
 
     def _health_watch_entities(self) -> list[str]:
         entities: list[str] = []
-        for key in ("breaker_entity", "harvia_online_entity"):
+        for key in ("breaker_entity", "harvia_online_entity", "heater_power_entity"):
             entity_id = binding(self.normalized, key)
             if entity_id:
                 entities.append(entity_id)
@@ -937,21 +959,20 @@ class HiNodeRuntime:
         self.data["health_alarm"] = alarm
         self.data["health_reason"] = health.reason
         if (
-            alarm
-            and (not previous_alarm or code != previous_code)
-            and has_feature(self.normalized, "runtime_alarm")
+            has_feature(self.normalized, "runtime_alarm")
             and has_feature(self.normalized, "runtime_notify")
         ):
-            titles = {
-                "breaker_tripped": f"🚨 {self.entry.title}: Sikring utløst!",
-                "voltage_loss": f"🚨 {self.entry.title}: Spenning borte!",
-                "harvia_offline": f"🚨 {self.entry.title}: Harvia offline!",
-                "harvia_unavailable": f"⚠️ {self.entry.title}: Harvia utilgjengelig",
-            }
-            await self._send_alarm_notification(
-                title=titles.get(code or "", f"🚨 HI-node: {self.entry.title}"),
-                message=health.reason,
+            notice = health_alarm_transition(
+                previous_alarm=previous_alarm,
+                previous_code=previous_code,
+                current_alarm=alarm,
+                current_code=code,
+                health=health,
+                entry_title=self.entry.title,
             )
+            if notice is not None:
+                title, message = notice
+                await self._send_alarm_notification(title=title, message=message)
 
     async def _update_oven_mismatch(self, decision, now, health: OvenHealth | None = None) -> None:
         previous = bool(self.data.get("oven_mismatch"))

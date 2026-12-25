@@ -76,17 +76,23 @@ def automatic_reset_reason(
     cooldown_seconds: float = RESET_COOLDOWN_SECONDS,
     harvia_online: bool | None = None,
     power_supply_ok: bool | None = None,
+    harvia_available: bool | None = None,
 ) -> str | None:
     """Velg resetårsak.
 
     Prefererer gap mellom bookinger (soft). Under aktiv booking resettes
     bare ved kritisk remaining, power-feedback eller lokal 12t-grense.
     Ingen automatisk reset kjøres når strømforsyning/sikring er nede,
-    Harvia er offline, eller forrige reset ble kjørt innenfor cooldown.
+    Harvia er lokalt offline, Harvia er utilgjengelig uten bekreftet
+    strømforsyning, eller forrige reset ble kjørt innenfor cooldown.
+    Ved rent sky-utfall (harvia_available=False, power_supply_ok=True)
+    tillates fortsatt lokal heater_12h-reset via HKL-releet.
     """
     if not feature_enabled or not oven_desired:
         return None
     if power_supply_ok is False or harvia_online is False:
+        return None
+    if harvia_available is False and power_supply_ok is not True:
         return None
     if _in_cooldown(last_reset, now, cooldown_seconds):
         return None
@@ -105,22 +111,39 @@ def automatic_reset_reason(
     return None
 
 
+def _is_entity_unavailable(hass, entity_id: str) -> bool:
+    states = getattr(hass, "states", None)
+    if states is None:
+        return False
+    state = states.get(entity_id)
+    return state is not None and state.state in ("unavailable", "unknown")
+
+
 async def run_reset_cycle(hass, oven_entity_id: str, power_entity_id: str) -> None:
     """Slå av ovn og Harvia-strøm, vent, og start dem igjen i riktig rekkefølge.
 
-    Feil på Harvia-bryteren (f.eks. utilgjengelig sky eller start-guard) må
-    aldri hindre at HKL-releet slås tilbake på.
+    Hopper rent over Harvia-bryteren når den er unavailable/unknown, og
+    fanger andre feil (f.eks. skyfeil eller start-guard) slik at HKL-releet
+    alltid slås tilbake på.
     """
+    skip_power = _is_entity_unavailable(hass, power_entity_id)
+    if skip_power:
+        _LOGGER.info(
+            "Hopper over %s under reset fordi entiteten er unavailable/unknown",
+            power_entity_id,
+        )
     await _set_switch(hass, oven_entity_id, False)
-    try:
-        await _set_switch(hass, power_entity_id, False)
-    except Exception as err:
-        _LOGGER.warning("Klarte ikke å slå av %s under reset: %s", power_entity_id, err)
+    if not skip_power:
+        try:
+            await _set_switch(hass, power_entity_id, False)
+        except Exception as err:
+            _LOGGER.warning("Klarte ikke å slå av %s under reset: %s", power_entity_id, err)
     await asyncio.sleep(RESET_POWER_OFF_SECONDS)
-    try:
-        await _set_switch(hass, power_entity_id, True)
-    except Exception as err:
-        _LOGGER.warning("Klarte ikke å slå på %s under reset: %s", power_entity_id, err)
+    if not skip_power:
+        try:
+            await _set_switch(hass, power_entity_id, True)
+        except Exception as err:
+            _LOGGER.warning("Klarte ikke å slå på %s under reset: %s", power_entity_id, err)
     await asyncio.sleep(RESET_POWER_ON_WAIT_SECONDS)
     await _set_switch(hass, oven_entity_id, True)
 

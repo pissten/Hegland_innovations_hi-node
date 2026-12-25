@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "custom_components"))
 from hi_node.runtime_logic import (  # noqa: E402
     evaluate_oven_health,
     expire_overrides,
+    health_alarm_transition,
     next_health_alarm,
     next_oven_mismatch,
     notify_call_spec,
@@ -277,6 +278,127 @@ class OvenHealthTests(unittest.TestCase):
             comm_delay_seconds=45,
         )
         self.assertTrue(active)
+
+    def test_all_three_layers_populated_even_on_higher_priority_fault(self):
+        health = evaluate_oven_health(
+            breaker_state="off",
+            voltages={"sensor.phase_a_v": 230.0},
+            harvia_online_state="off",
+            harvia_power_state="unavailable",
+        )
+        self.assertEqual(health.fault_code, "breaker_tripped")
+        self.assertFalse(health.power_supply_ok)
+        self.assertFalse(health.harvia_online)
+        self.assertFalse(health.harvia_cloud_ok)
+
+    def test_contextual_reasons_distinguish_power_wifi_and_cloud_faults(self):
+        wifi_only = evaluate_oven_health(
+            voltages={"sensor.phase_a_v": 230.0},
+            harvia_online_state="off",
+            harvia_power_state="on",
+        )
+        self.assertEqual(wifi_only.fault_code, "harvia_offline")
+        self.assertTrue(wifi_only.power_supply_ok)
+        self.assertIn("spenning på kurs er OK", wifi_only.reason)
+
+        wifi_unknown_power = evaluate_oven_health(
+            harvia_online_state="off",
+            harvia_power_state="unavailable",
+        )
+        self.assertIn("sjekk sikring/WiFi", wifi_unknown_power.reason)
+
+        cloud_only = evaluate_oven_health(
+            voltages={"sensor.phase_a_v": 230.0},
+            harvia_online_state="on",
+            harvia_power_state="unavailable",
+        )
+        self.assertEqual(cloud_only.fault_code, "harvia_unavailable")
+        self.assertTrue(cloud_only.power_supply_ok)
+        self.assertTrue(cloud_only.harvia_online)
+        self.assertFalse(cloud_only.harvia_cloud_ok)
+        self.assertIn("spenning og lokal WiFi er OK", cloud_only.reason)
+
+        cloud_power_ok = evaluate_oven_health(
+            voltages={"sensor.phase_a_v": 230.0},
+            harvia_power_state="unavailable",
+        )
+        self.assertIn("spenning på kurs er OK", cloud_power_ok.reason)
+
+        cloud_unknown_power = evaluate_oven_health(
+            harvia_power_state="unavailable",
+        )
+        self.assertIn("sjekk sikring eller nett", cloud_unknown_power.reason)
+
+    def test_health_alarm_transition_covers_raise_dedupe_escalate_and_recovery(self):
+        cloud = evaluate_oven_health(
+            voltages={"sensor.phase_a_v": 230.0},
+            harvia_online_state="on",
+            harvia_power_state="unavailable",
+        )
+        raised = health_alarm_transition(
+            previous_alarm=False,
+            previous_code=None,
+            current_alarm=True,
+            current_code="harvia_unavailable",
+            health=cloud,
+            entry_title="Væmt",
+        )
+        self.assertIsNotNone(raised)
+        self.assertTrue(raised[0].startswith("⚠️"))
+
+        # Repeated active tick with same code sends nothing
+        self.assertIsNone(
+            health_alarm_transition(
+                previous_alarm=True,
+                previous_code="harvia_unavailable",
+                current_alarm=True,
+                current_code="harvia_unavailable",
+                health=cloud,
+                entry_title="Væmt",
+            )
+        )
+
+        # Escalation to physical fault notifies immediately
+        breaker = evaluate_oven_health(breaker_state="off")
+        escalated = health_alarm_transition(
+            previous_alarm=True,
+            previous_code="harvia_unavailable",
+            current_alarm=True,
+            current_code="breaker_tripped",
+            health=breaker,
+            entry_title="Væmt",
+        )
+        self.assertIsNotNone(escalated)
+        self.assertTrue(escalated[0].startswith("🚨"))
+
+        # Recovery sends a clean OK notification
+        healthy = evaluate_oven_health(
+            breaker_state="on",
+            harvia_online_state="on",
+            harvia_power_state="on",
+        )
+        recovered = health_alarm_transition(
+            previous_alarm=True,
+            previous_code="breaker_tripped",
+            current_alarm=False,
+            current_code=None,
+            health=healthy,
+            entry_title="Væmt",
+        )
+        self.assertIsNotNone(recovered)
+        self.assertTrue(recovered[0].startswith("✅"))
+
+        # No recovery notification when alarm was never active
+        self.assertIsNone(
+            health_alarm_transition(
+                previous_alarm=False,
+                previous_code=None,
+                current_alarm=False,
+                current_code=None,
+                health=healthy,
+                entry_title="Væmt",
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -170,6 +170,44 @@ class AutomaticResetReasonTests(unittest.TestCase):
             ),
             "heater_12h",
         )
+        # Harvia unavailable with unknown power supply blocks blind heater_12h reset
+        self.assertIsNone(
+            automatic_reset_reason(
+                **{
+                    **base,
+                    "harvia_available": False,
+                    "power_supply_ok": None,
+                    "power_is_on": None,
+                    "remaining_minutes": None,
+                }
+            )
+        )
+        # Pure cloud outage with confirmed power supply still allows local heater_12h reset
+        self.assertEqual(
+            automatic_reset_reason(
+                **{
+                    **base,
+                    "harvia_available": False,
+                    "power_supply_ok": True,
+                    "power_is_on": None,
+                    "remaining_minutes": None,
+                }
+            ),
+            "heater_12h",
+        )
+        # Without heater_limit_reached, cloud outage skips reset cleanly
+        self.assertIsNone(
+            automatic_reset_reason(
+                **{
+                    **base,
+                    "heater_limit_reached": False,
+                    "harvia_available": False,
+                    "power_supply_ok": True,
+                    "power_is_on": None,
+                    "remaining_minutes": None,
+                }
+            )
+        )
 
 
 class _FakeServices:
@@ -265,6 +303,53 @@ class ResetCycleTests(unittest.IsolatedAsyncioTestCase):
                 ("switch", "turn_off", "switch.vaemt_power_switch"),
                 ("switch", "turn_on", "switch.vaemt_power_switch"),
                 ("switch", "turn_on", "switch.hkl_er6_output1"),
+            ],
+        )
+
+    async def test_skips_power_switch_when_unavailable_and_cycles_hkl_relay(self):
+        class _State:
+            def __init__(self, state: str) -> None:
+                self.state = state
+
+        class _States:
+            def __init__(self, mapping: dict[str, str]) -> None:
+                self._mapping = mapping
+
+            def get(self, entity_id: str):
+                val = self._mapping.get(entity_id)
+                return None if val is None else _State(val)
+
+        hass = _FakeHass()
+        hass.states = _States({"switch.vaemt_power_switch": "unavailable"})
+        old_off = harvia_reset.RESET_POWER_OFF_SECONDS
+        old_on = harvia_reset.RESET_POWER_ON_WAIT_SECONDS
+        harvia_reset.RESET_POWER_OFF_SECONDS = 0
+        harvia_reset.RESET_POWER_ON_WAIT_SECONDS = 0
+        try:
+            await run_reset_cycle(
+                hass,
+                "switch.hkl_er6_output1",
+                "switch.vaemt_power_switch",
+            )
+        finally:
+            harvia_reset.RESET_POWER_OFF_SECONDS = old_off
+            harvia_reset.RESET_POWER_ON_WAIT_SECONDS = old_on
+
+        self.assertEqual(
+            hass.services.calls,
+            [
+                (
+                    "switch",
+                    "turn_off",
+                    {"entity_id": "switch.hkl_er6_output1"},
+                    True,
+                ),
+                (
+                    "switch",
+                    "turn_on",
+                    {"entity_id": "switch.hkl_er6_output1"},
+                    True,
+                ),
             ],
         )
 
